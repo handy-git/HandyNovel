@@ -6,7 +6,7 @@ const fs = require("fs-extra")
 const rootDir = path.join(__dirname, "..")
 const distDir = path.join(rootDir, "dist")
 const appPath = path.join(distDir, "mac-arm64", "HandyNovel.app")
-const dmgPath = path.join(distDir, "HandyNovel-0.0.1-arm64.dmg")
+const dmgPath = path.join(distDir, "HandyNovel-mac-arm64.dmg")
 
 async function createMacDmg() {
   if (!(await fs.pathExists(appPath))) {
@@ -30,6 +30,10 @@ async function createMacDmg() {
     { stdio: "inherit" }
   )
   console.log(`Created ${dmgPath}`)
+
+  await fs.remove(path.dirname(appPath))
+  await fs.remove(path.join(distDir, "builder-debug.yml"))
+  await fs.remove(path.join(distDir, "builder-effective-config.yaml"))
 }
 
 createMacDmg().catch((error) => {
