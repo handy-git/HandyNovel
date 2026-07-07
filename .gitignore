@@ -17,10 +17,16 @@
 
 # production
 /build
+/dist
 
 # misc
 .DS_Store
 *.pem
+novel-workspaces/
+.novel-codex/
+.HandyNovel/
+HandyNovel-mac-arm64.dmg
+HandyNovel-mac-arm64.zip
 
 # debug
 npm-debug.log*
@@ -30,6 +36,7 @@ pnpm-debug.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # typescript
 *.tsbuildinfo
