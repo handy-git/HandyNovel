@@ -1,0 +1,43 @@
+"use client"
+
+import { create } from "zustand"
+import { persist } from "zustand/middleware"
+
+import type { Draft, NovelProject } from "@/lib/novel"
+
+type NovelState = {
+  project: NovelProject | null
+  activeMemory: string
+  setProject: (project: NovelProject | null) => void
+  updateProject: (patch: Partial<NovelProject>) => void
+  updateDraft: (draft: Draft) => void
+  setActiveMemory: (activeMemory: string) => void
+  resetProject: () => void
+}
+
+export const useNovelStore = create<NovelState>()(
+  persist(
+    (set) => ({
+      project: null,
+      activeMemory: "outline",
+      setProject: (project) => set({ project }),
+      updateProject: (patch) =>
+        set((state) => ({
+          project: state.project ? { ...state.project, ...patch } : null,
+        })),
+      updateDraft: (draft) =>
+        set((state) => ({
+          project: state.project ? { ...state.project, draft } : null,
+        })),
+      setActiveMemory: (activeMemory) => set({ activeMemory }),
+      resetProject: () => set({ project: null, activeMemory: "outline" }),
+    }),
+    {
+      name: "HandyNovel当前项目",
+      partialize: (state) => ({
+        project: state.project,
+        activeMemory: state.activeMemory,
+      }),
+    }
+  )
+)
