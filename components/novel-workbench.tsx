@@ -61,6 +61,7 @@ import { useNovelStore } from "@/lib/novel-store"
 import type {
   AiProvider,
   AppSettings,
+  SceneKey,
   WorkspaceSettings,
 } from "@/lib/app-settings"
 import { cn } from "@/lib/utils"
@@ -264,6 +265,49 @@ const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
     { value: "constraints", label: "约束", compact: false },
   ]
 
+const sceneOptions: Array<{
+  key: SceneKey
+  label: string
+  description: string
+}> = [
+  {
+    key: "chapterAnalyze",
+    label: "搜刮通用",
+    description: "三路章节 Agent 共用的搜刮原则。",
+  },
+  {
+    key: "plotAnalyze",
+    label: "剧情 + 时间线 Agent",
+    description: "处理大纲推进、剧情摘要和时间线。",
+  },
+  {
+    key: "characterAnalyze",
+    label: "角色 Agent",
+    description: "处理角色身份、关系、能力和状态。",
+  },
+  {
+    key: "settingStyleAnalyze",
+    label: "设定 + 风格 Agent",
+    description: "处理设定、风格、伏笔、金手指和约束。",
+  },
+  {
+    key: "memoryCompact",
+    label: "记忆梳理 Agent",
+    description: "处理手动或自动记忆梳理。",
+  },
+  {
+    key: "continue",
+    label: "续写",
+    description: "处理章节续写。",
+  },
+]
+
+const promptOptions = sceneOptions.map(({ key, label, description }) => ({
+  key,
+  label: key === "chapterAnalyze" ? "搜刮通用提示词" : `${label}提示词`,
+  description,
+}))
+
 const defaultSettings: AppSettings = {
   providers: [
     {
@@ -276,11 +320,23 @@ const defaultSettings: AppSettings = {
   ],
   sceneProviderIds: {
     chapterAnalyze: "默认模型",
+    plotAnalyze: "默认模型",
+    characterAnalyze: "默认模型",
+    settingStyleAnalyze: "默认模型",
+    memoryCompact: "默认模型",
     continue: "默认模型",
   },
   prompts: {
     chapterAnalyze:
-      "逐章分析当前章节，只保留能长期影响续写的核心信息。更新大纲、角色、金手指、伏笔、世界观、限制条件。输出 JSON，不要解释。",
+      "逐章分析当前章节，只保留能长期影响续写的核心信息。基于当前记忆结构提取增量，不臆造未出现事实。输出 JSON，不要解释。",
+    plotAnalyze:
+      "只分析剧情推进、大纲变化和时间线节点。保留长期影响续写的信息，忽略角色外貌、文风和设定细节。",
+    characterAnalyze:
+      "只分析角色身份、别名、关系、动机、能力和状态变化。优先复用已有角色，不确定时在 notes 中说明。",
+    settingStyleAnalyze:
+      "只分析设定、文本风格、伏笔、金手指、世界观和续写约束。风格只能描述当前项目文本特征，不提任何现实作者。",
+    memoryCompact:
+      "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。不要新增章节事实，角色 id 尽量保持稳定。",
     continue:
       "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。",
   },
@@ -1164,7 +1220,7 @@ export function NovelWorkbench() {
     setProject(saved)
   }
 
-  async function retryAgent(agentId: string) {
+  async function retryAgent(agentId: string, providerOverrideId?: string) {
     if (
       !project ||
       isAnalyzing ||
@@ -1188,6 +1244,7 @@ export function NovelWorkbench() {
       stream: true,
       agents: [agentId],
       agentResults: chapterAgentResultsRef.current,
+      providerOverrideId,
       project: {
         id: project.id,
         name: project.name,
@@ -1255,7 +1312,12 @@ export function NovelWorkbench() {
         lastHighlights: collectMemoryHighlights(memory),
       }))
       await saveProject({ ...project, memory }, false)
-      toast.success("Agent 重试完成")
+      const providerName = settings.providers.find(
+        (provider) => provider.id === providerOverrideId
+      )?.name
+      toast.success(
+        providerName ? `已用${providerName}完成重试` : "Agent 重试完成"
+      )
     } catch (error) {
       setAnalysisActivity((activity) => ({
         ...activity,
@@ -2040,7 +2102,10 @@ export function NovelWorkbench() {
                 onContinue={() => void continueDraft()}
                 onRetryAnalyzeNow={retryAnalyzeNow}
                 onCompactMemory={() => void compactMemoryManually()}
-                onRetryAgent={(agentId) => void retryAgent(agentId)}
+                providers={settings.providers}
+                onRetryAgent={(agentId, providerId) =>
+                  void retryAgent(agentId, providerId)
+                }
                 onSettingsChange={updateWorkspaceSettings}
                 onAnalyzeChapter={(chapterId) =>
                   void analyzeChapters(chapterId)
@@ -2404,11 +2469,24 @@ function formatMemoryMeta(item: MemoryItem) {
   const parts = [
     item.firstSeen ? `首次：${item.firstSeen}` : "",
     item.lastSeen ? `最近：${item.lastSeen}` : "",
-    item.status && item.status !== "active" ? `状态：${item.status}` : "",
+    item.status && item.status !== "active"
+      ? `状态：${getMemoryStatusLabel(item.status)}`
+      : "",
     item.importance ? `重要度：${item.importance}` : "",
   ].filter(Boolean)
 
   return parts.length > 0 ? parts.join(" / ") : "来源待补充"
+}
+
+function getMemoryStatusLabel(status?: MemoryItem["status"]) {
+  if (status === "resolved") {
+    return "已解决"
+  }
+  if (status === "deprecated") {
+    return "已废弃"
+  }
+
+  return "进行中"
 }
 
 async function readResponseError(response: Response) {
@@ -2958,6 +3036,7 @@ function AiPanel({
   onContinue,
   onRetryAnalyzeNow,
   onCompactMemory,
+  providers,
   onRetryAgent,
   onSettingsChange,
   onAnalyzeChapter,
@@ -2977,7 +3056,8 @@ function AiPanel({
   onContinue: () => void
   onRetryAnalyzeNow: () => void
   onCompactMemory: () => void
-  onRetryAgent: (agentId: string) => void
+  providers: AiProvider[]
+  onRetryAgent: (agentId: string, providerId?: string) => void
   onSettingsChange: (settings: WorkspaceSettings) => void
   onAnalyzeChapter: (chapterId: string) => void
 }) {
@@ -3242,29 +3322,21 @@ function AiPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">提示词设置</CardTitle>
+                  <CardDescription>
+                    当前工作目录会覆盖全局提示词。
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <FieldGroup>
-                    <Field>
-                      <FieldLabel htmlFor="ai-project-continue">
-                        续写提示词
-                      </FieldLabel>
-                      <Textarea
-                        id="ai-project-continue"
-                        className="min-h-28"
-                        value={settings.prompts.continue}
-                        onChange={(event) =>
-                          onSettingsChange({
-                            ...settings,
-                            prompts: {
-                              ...settings.prompts,
-                              continue: event.target.value,
-                            },
-                          })
-                        }
-                      />
-                    </Field>
-                  </FieldGroup>
+                  <PromptFields
+                    idPrefix="ai-project"
+                    prompts={settings.prompts}
+                    onChange={(prompts) =>
+                      onSettingsChange({
+                        ...settings,
+                        prompts,
+                      })
+                    }
+                  />
                 </CardContent>
               </Card>
             ) : null}
@@ -3343,6 +3415,7 @@ function AiPanel({
               error={analysisError}
               pendingCount={pendingChapters.length}
               onRetryNow={onRetryAnalyzeNow}
+              providers={providers}
               onRetryAgent={onRetryAgent}
             />
           </div>
@@ -3363,6 +3436,7 @@ function AiRunPanel({
   error,
   pendingCount,
   onRetryNow,
+  providers,
   onRetryAgent,
 }: {
   project: NovelProject
@@ -3375,7 +3449,8 @@ function AiRunPanel({
   error: AnalysisError | null
   pendingCount: number
   onRetryNow: () => void
-  onRetryAgent: (agentId: string) => void
+  providers: AiProvider[]
+  onRetryAgent: (agentId: string, providerId?: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
   const active =
@@ -3508,6 +3583,7 @@ function AiRunPanel({
           <AgentProgressList
             agents={activity.agents}
             now={now}
+            providers={providers}
             onRetryAgent={onRetryAgent}
           />
 
@@ -3567,11 +3643,13 @@ function AnalysisErrorPanel({
 function AgentProgressList({
   agents,
   now,
+  providers,
   onRetryAgent,
 }: {
   agents: AnalysisAgentStatus[]
   now: number
-  onRetryAgent: (agentId: string) => void
+  providers: AiProvider[]
+  onRetryAgent: (agentId: string, providerId?: string) => void
 }) {
   if (agents.length === 0) {
     return null
@@ -3591,7 +3669,7 @@ function AgentProgressList({
           <div
             key={agent.id}
             className={cn(
-              "overflow-hidden rounded-md border bg-background",
+              "overflow-visible rounded-md border bg-background",
               running ? "border-primary/40" : ""
             )}
           >
@@ -3614,20 +3692,17 @@ function AgentProgressList({
                     {getAgentStatusLabel(agent.status)} · {elapsed}
                   </Badge>
                   {agent.status !== "running" ? (
-                    <span className="pointer-events-none absolute right-0 z-20 mt-2 hidden w-72 rounded-md border bg-popover p-3 text-left text-xs leading-5 text-popover-foreground shadow-md group-hover:block">
+                    <span className="pointer-events-none absolute right-0 bottom-full z-50 mb-2 hidden max-h-72 w-72 overflow-y-auto rounded-md border bg-popover p-3 text-left text-xs leading-5 whitespace-pre-wrap text-popover-foreground shadow-lg group-hover:block">
                       {formatAgentResult(agent)}
                     </span>
                   ) : null}
                 </span>
                 {agent.status === "error" && isChapterAgentKey(agent.id) ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onRetryAgent(agent.id)}
-                  >
-                    <BotIcon data-icon="inline-start" />
-                    重试
-                  </Button>
+                  <AgentRetryControl
+                    agentId={agent.id}
+                    providers={providers}
+                    onRetryAgent={onRetryAgent}
+                  />
                 ) : null}
               </div>
             </div>
@@ -3640,6 +3715,48 @@ function AgentProgressList({
         )
       })}
     </div>
+  )
+}
+
+function AgentRetryControl({
+  agentId,
+  providers,
+  onRetryAgent,
+}: {
+  agentId: string
+  providers: AiProvider[]
+  onRetryAgent: (agentId: string, providerId?: string) => void
+}) {
+  if (providers.length <= 1) {
+    return (
+      <Button variant="outline" size="sm" onClick={() => onRetryAgent(agentId)}>
+        <BotIcon data-icon="inline-start" />
+        重试
+      </Button>
+    )
+  }
+
+  return (
+    <Select
+      onValueChange={(providerId) => {
+        if (typeof providerId === "string") {
+          onRetryAgent(agentId, providerId)
+        }
+      }}
+    >
+      <SelectTrigger size="sm" className="w-32">
+        <SelectValue placeholder="选择模型" />
+      </SelectTrigger>
+      <SelectContent side="top" align="end">
+        <SelectGroup>
+          {providers.map((provider) => (
+            <SelectItem key={provider.id} value={provider.id}>
+              {provider.name || provider.model}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -3852,7 +3969,7 @@ function MemoryList({
                 {item.text}
               </span>
               <span className="mt-1 flex items-center gap-2 text-[0.68rem] text-muted-foreground">
-                <span>{item.status ?? "active"}</span>
+                <span>{getMemoryStatusLabel(item.status)}</span>
                 <span>重要度 {item.importance ?? 3}</span>
               </span>
             </button>
@@ -3926,9 +4043,9 @@ function MemoryItemDetail({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="active">active</SelectItem>
-              <SelectItem value="resolved">resolved</SelectItem>
-              <SelectItem value="deprecated">deprecated</SelectItem>
+              <SelectItem value="active">进行中</SelectItem>
+              <SelectItem value="resolved">已解决</SelectItem>
+              <SelectItem value="deprecated">已废弃</SelectItem>
             </SelectContent>
           </Select>
         </Field>
@@ -4504,16 +4621,14 @@ function SettingsPanel({
     onChange({
       ...settings,
       providers,
-      sceneProviderIds: {
-        chapterAnalyze:
-          settings.sceneProviderIds.chapterAnalyze === id
+      sceneProviderIds: Object.fromEntries(
+        sceneOptions.map((scene) => [
+          scene.key,
+          settings.sceneProviderIds[scene.key] === id
             ? fallbackId
-            : settings.sceneProviderIds.chapterAnalyze,
-        continue:
-          settings.sceneProviderIds.continue === id
-            ? fallbackId
-            : settings.sceneProviderIds.continue,
-      },
+            : settings.sceneProviderIds[scene.key],
+        ])
+      ) as Record<SceneKey, string>,
     })
   }
 
@@ -4737,34 +4852,24 @@ function SettingsPanel({
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
-                    <SceneSelect
-                      label="逐章搜刮"
-                      value={settings.sceneProviderIds.chapterAnalyze}
-                      providers={settings.providers}
-                      onChange={(value) =>
-                        onChange({
-                          ...settings,
-                          sceneProviderIds: {
-                            ...settings.sceneProviderIds,
-                            chapterAnalyze: value,
-                          },
-                        })
-                      }
-                    />
-                    <SceneSelect
-                      label="续写"
-                      value={settings.sceneProviderIds.continue}
-                      providers={settings.providers}
-                      onChange={(value) =>
-                        onChange({
-                          ...settings,
-                          sceneProviderIds: {
-                            ...settings.sceneProviderIds,
-                            continue: value,
-                          },
-                        })
-                      }
-                    />
+                    {sceneOptions.map((scene) => (
+                      <SceneSelect
+                        key={scene.key}
+                        label={scene.label}
+                        description={scene.description}
+                        value={settings.sceneProviderIds[scene.key]}
+                        providers={settings.providers}
+                        onChange={(value) =>
+                          onChange({
+                            ...settings,
+                            sceneProviderIds: {
+                              ...settings.sceneProviderIds,
+                              [scene.key]: value,
+                            },
+                          })
+                        }
+                      />
+                    ))}
                   </FieldGroup>
                 </CardContent>
               </Card>
@@ -4781,46 +4886,16 @@ function SettingsPanel({
                   <CardDescription>系统级默认提示词。</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <FieldGroup>
-                    <Field>
-                      <FieldLabel htmlFor="settings-analyze-prompt">
-                        搜刮提示词
-                      </FieldLabel>
-                      <Textarea
-                        id="settings-analyze-prompt"
-                        className="min-h-32"
-                        value={settings.prompts.chapterAnalyze}
-                        onChange={(event) =>
-                          onChange({
-                            ...settings,
-                            prompts: {
-                              ...settings.prompts,
-                              chapterAnalyze: event.target.value,
-                            },
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor="settings-continue-prompt">
-                        续写提示词
-                      </FieldLabel>
-                      <Textarea
-                        id="settings-continue-prompt"
-                        className="min-h-32"
-                        value={settings.prompts.continue}
-                        onChange={(event) =>
-                          onChange({
-                            ...settings,
-                            prompts: {
-                              ...settings.prompts,
-                              continue: event.target.value,
-                            },
-                          })
-                        }
-                      />
-                    </Field>
-                  </FieldGroup>
+                  <PromptFields
+                    idPrefix="settings"
+                    prompts={settings.prompts}
+                    onChange={(prompts) =>
+                      onChange({
+                        ...settings,
+                        prompts,
+                      })
+                    }
+                  />
                 </CardContent>
               </Card>
             </div>
@@ -4902,11 +4977,13 @@ function SettingsPanel({
 
 function SceneSelect({
   label,
+  description,
   value,
   providers,
   onChange,
 }: {
   label: string
+  description?: string
   value: string
   providers: AiProvider[]
   onChange: (value: string) => void
@@ -4916,6 +4993,7 @@ function SceneSelect({
   return (
     <Field>
       <FieldLabel>{label}</FieldLabel>
+      {description ? <FieldDescription>{description}</FieldDescription> : null}
       <Select
         value={value}
         onValueChange={(next) => {
@@ -4940,5 +5018,39 @@ function SceneSelect({
         </SelectContent>
       </Select>
     </Field>
+  )
+}
+
+function PromptFields({
+  idPrefix,
+  prompts,
+  onChange,
+}: {
+  idPrefix: string
+  prompts: Record<SceneKey, string>
+  onChange: (prompts: Record<SceneKey, string>) => void
+}) {
+  return (
+    <FieldGroup>
+      {promptOptions.map((prompt) => (
+        <Field key={prompt.key}>
+          <FieldLabel htmlFor={`${idPrefix}-${prompt.key}-prompt`}>
+            {prompt.label}
+          </FieldLabel>
+          <FieldDescription>{prompt.description}</FieldDescription>
+          <Textarea
+            id={`${idPrefix}-${prompt.key}-prompt`}
+            className="min-h-28"
+            value={prompts[prompt.key]}
+            onChange={(event) =>
+              onChange({
+                ...prompts,
+                [prompt.key]: event.target.value,
+              })
+            }
+          />
+        </Field>
+      ))}
+    </FieldGroup>
   )
 }

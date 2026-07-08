@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { NextResponse } from "next/server"
 
-import { getAppSettings, saveAppSettings } from "@/lib/app-settings"
+import { getAppSettings, saveAppSettings, sceneKeys } from "@/lib/app-settings"
 
 const providerSchema = z.object({
   id: z.string(),
@@ -13,14 +13,8 @@ const providerSchema = z.object({
 
 const settingsSchema = z.object({
   providers: z.array(providerSchema),
-  sceneProviderIds: z.object({
-    chapterAnalyze: z.string(),
-    continue: z.string(),
-  }),
-  prompts: z.object({
-    chapterAnalyze: z.string(),
-    continue: z.string(),
-  }),
+  sceneProviderIds: sceneRecordSchema(),
+  prompts: sceneRecordSchema(),
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
@@ -47,4 +41,10 @@ async function readJson(request: Request) {
   } catch {
     return null
   }
+}
+
+function sceneRecordSchema() {
+  return z.object(
+    Object.fromEntries(sceneKeys.map((scene) => [scene, z.string()]))
+  )
 }

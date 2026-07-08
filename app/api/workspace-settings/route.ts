@@ -1,16 +1,14 @@
 import { z } from "zod"
 import { NextResponse } from "next/server"
 
+import { sceneKeys } from "@/lib/app-settings"
 import {
   getWorkspaceSettings,
   saveWorkspaceSettings,
 } from "@/lib/workspace-settings"
 
 const workspaceSettingsSchema = z.object({
-  prompts: z.object({
-    chapterAnalyze: z.string(),
-    continue: z.string(),
-  }),
+  prompts: sceneRecordSchema(),
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
@@ -49,4 +47,10 @@ async function readJson(request: Request) {
   } catch {
     return null
   }
+}
+
+function sceneRecordSchema() {
+  return z.object(
+    Object.fromEntries(sceneKeys.map((scene) => [scene, z.string()]))
+  )
 }

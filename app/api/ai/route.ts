@@ -11,6 +11,7 @@ import {
   type MemoryItem,
 } from "@/lib/novel"
 import {
+  getAppSettings,
   getProviderForScene,
   type AiProvider,
   type SceneKey,
@@ -94,6 +95,7 @@ const requestSchema = z.object({
   stream: z.boolean().optional(),
   agents: z.array(z.enum(["plot", "characters", "settingStyle"])).optional(),
   agentResults: z.record(z.string(), z.unknown()).optional(),
+  providerOverrideId: z.string().optional(),
 })
 
 const chapterAnalyzeResponseSchema = z.object({
@@ -180,10 +182,16 @@ const chapterAgentKeys: ChapterAgentKey[] = [
   "characters",
   "settingStyle",
 ]
+const chapterAgentScenes: Record<ChapterAgentKey, SceneKey> = {
+  plot: "plotAnalyze",
+  characters: "characterAnalyze",
+  settingStyle: "settingStyleAnalyze",
+}
 const chapterAgentConfigs = {
   plot: {
     label: "剧情 + 时间线 Agent",
     description: "抽取本章事件、大纲推进和时间线节点",
+    scene: chapterAgentScenes.plot,
     schema: plotAgentResponseSchema,
     system:
       "你是小说剧情分析 Agent，只负责剧情、主线推进和时间线。不要分析角色细节和文风。只输出 JSON。",
@@ -192,6 +200,7 @@ const chapterAgentConfigs = {
   characters: {
     label: "角色 Agent",
     description: "抽取角色出场、关系、动机、能力和状态变化",
+    scene: chapterAgentScenes.characters,
     schema: characterAgentResponseSchema,
     system:
       "你是小说角色分析 Agent，只负责角色身份、关系、状态和能力变化。不要改写大纲。只输出 JSON。",
@@ -200,6 +209,7 @@ const chapterAgentConfigs = {
   settingStyle: {
     label: "设定 + 风格 Agent",
     description: "抽取世界观、伏笔、金手指、约束和文本风格",
+    scene: chapterAgentScenes.settingStyle,
     schema: settingStyleAgentResponseSchema,
     system:
       "你是小说设定与风格分析 Agent，只负责设定、伏笔、金手指、约束和文本特征。不要声称模仿现实作者。只输出 JSON。",
@@ -226,7 +236,8 @@ export async function POST(request: Request) {
     return streamChapterAnalyze(
       project,
       parsed.data.agents,
-      parsed.data.agentResults
+      parsed.data.agentResults,
+      parsed.data.providerOverrideId
     )
   }
 
@@ -237,7 +248,8 @@ export async function POST(request: Request) {
       data = await callChapterAnalyze(
         project,
         parsed.data.agents,
-        parsed.data.agentResults
+        parsed.data.agentResults,
+        parsed.data.providerOverrideId
       )
     } else if (mode === "memoryCompact") {
       data = await callMemoryCompact(project)
@@ -290,19 +302,14 @@ async function readJson(request: Request) {
 async function callChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
-  agentResults?: Record<string, unknown>
+  agentResults?: Record<string, unknown>,
+  providerOverrideId?: string
 ) {
-  const provider = await getProviderForScene("chapterAnalyze")
-
-  if (!isProviderReady(provider)) {
-    throw new Error("未配置逐章搜刮模型，请先检查场景绑定")
-  }
-
-  const client = await createClient("chapterAnalyze")
+  const settings = await getWorkspaceSettings()
   const existingResults = parseChapterAgentResults(agentResults)
   const results = await Promise.all(
     getRequestedAgents(agents).map((agent) =>
-      callChapterAgent(client, provider, project, agent)
+      callChapterAgent(project, agent, settings.prompts, providerOverrideId)
     )
   )
 
@@ -312,18 +319,10 @@ async function callChapterAnalyze(
 async function streamChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
-  agentResults?: Record<string, unknown>
+  agentResults?: Record<string, unknown>,
+  providerOverrideId?: string
 ) {
-  const provider = await getProviderForScene("chapterAnalyze")
-
-  if (!isProviderReady(provider)) {
-    return NextResponse.json(
-      { error: "未配置逐章搜刮模型，请先检查场景绑定" },
-      { status: 502 }
-    )
-  }
-
-  const client = await createClient("chapterAnalyze")
+  const settings = await getWorkspaceSettings()
   const encoder = new TextEncoder()
 
   const stream = new ReadableStream({
@@ -351,10 +350,10 @@ async function streamChapterAnalyze(
 
             try {
               const result = await callChapterAgent(
-                client,
-                provider,
                 project,
-                agent
+                agent,
+                settings.prompts,
+                providerOverrideId
               )
               results.push(result)
               controller.enqueue(
@@ -436,13 +435,22 @@ async function streamChapterAnalyze(
 }
 
 async function callChapterAgent(
-  client: OpenAI,
-  provider: AiProvider,
   project: ProjectPayload | undefined,
-  agent: ChapterAgentKey
+  agent: ChapterAgentKey,
+  prompts: Record<SceneKey, string>,
+  providerOverrideId?: string
 ): Promise<ChapterAgentResult> {
   const config = chapterAgentConfigs[agent]
   const startedAt = Date.now()
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene(config.scene)
+
+  if (!isProviderReady(provider)) {
+    throw new Error(`未配置${config.label}模型，请先检查场景绑定`)
+  }
+
+  const client = await createClient(config.scene, provider)
   const completion = await client.chat.completions.create({
     ...defaultThinking,
     model: provider.model,
@@ -454,7 +462,7 @@ async function callChapterAgent(
       },
       {
         role: "user",
-        content: config.prompt(project),
+        content: config.prompt(project, prompts),
       },
     ],
   })
@@ -506,13 +514,14 @@ function parseChapterAgentResults(agentResults?: Record<string, unknown>) {
 }
 
 async function callMemoryCompact(project: ProjectPayload | undefined) {
-  const provider = await getProviderForScene("chapterAnalyze")
+  const settings = await getWorkspaceSettings()
+  const provider = await getProviderForScene("memoryCompact")
 
   if (!isProviderReady(provider)) {
-    throw new Error("未配置逐章搜刮模型，请先检查场景绑定")
+    throw new Error("未配置记忆梳理模型，请先检查场景绑定")
   }
 
-  const client = await createClient("chapterAnalyze")
+  const client = await createClient("memoryCompact")
   const completion = await client.chat.completions.create({
     ...defaultThinking,
     model: provider.model,
@@ -525,7 +534,7 @@ async function callMemoryCompact(project: ProjectPayload | undefined) {
       },
       {
         role: "user",
-        content: memoryCompactPrompt(project),
+        content: memoryCompactPrompt(project, settings.prompts.memoryCompact),
       },
     ],
   })
@@ -676,8 +685,8 @@ async function streamContinuation(project: ProjectPayload | undefined) {
   })
 }
 
-async function createClient(scene: SceneKey) {
-  const provider = await getProviderForScene(scene)
+async function createClient(scene: SceneKey, selectedProvider?: AiProvider) {
+  const provider = selectedProvider ?? (await getProviderForScene(scene))
 
   if (!provider) {
     throw new Error("未配置当前场景的 AI 模型")
@@ -687,6 +696,12 @@ async function createClient(scene: SceneKey) {
     apiKey: provider.apiKey || "ollama",
     baseURL: normalizeBaseUrl(provider.baseUrl),
   })
+}
+
+async function getProviderById(providerId: string) {
+  const settings = await getAppSettings()
+
+  return settings.providers.find((provider) => provider.id === providerId)
 }
 
 function isProviderReady(
@@ -853,70 +868,16 @@ function mockContinue(
   return { mode: "continue", draft, note: "已使用本地续写" }
 }
 
-function chapterAnalyzePrompt(
+function plotAgentPrompt(
   project: ProjectPayload | undefined,
-  prompt: string
+  prompts: Record<SceneKey, string>
 ) {
-  const memory = project?.memory ?? fallbackMemory
-  const existingJson = {
-    大纲: memory.outline,
-    风格: memory.style,
-    时间线: memory.timeline,
-    伏笔: memory.unresolved,
-    金手指: memory.goldenFinger,
-    世界观: memory.worldbuilding,
-    约束: memory.constraints,
-    角色: memory.characters.filter((character) => !character.disabled),
-  }
-
-  return [
-    prompt,
-    "任务：搜刮当前章节内容，并结合已有 JSON 记忆进行整合更新。不要只总结本章，要把能长期影响续写的信息填充回对应 JSON 字段。",
-    "记忆条目必须记录章节来源：text 写内容，firstSeen 写首次出现章节，lastSeen 写最近确认章节，status 为 active/resolved/deprecated，importance 为 1-5。",
-    "已有 JSON 记忆：",
-    JSON.stringify(existingJson, null, 2),
-    "当前章节：",
-    JSON.stringify(project?.chapter ?? null, null, 2),
-    "请只输出以下 JSON 结构：",
-    "{",
-    '  "mode": "chapterAnalyze",',
-    '  "memory": {',
-    '    "summary": "全局状态，120字内",',
-    '    "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
-    '    "characters": [{',
-    '      "id": "稳定短标识",',
-    '      "name": "角色名",',
-    '      "aliases": ["别名"],',
-    '      "role": "定位",',
-    '      "summary": "人物设定摘要",',
-    '      "appearance": "外貌",',
-    '      "personality": "性格",',
-    '      "motivation": "动机",',
-    '      "relationships": ["关系"],',
-    '      "abilities": ["能力/资源"],',
-    '      "status": "当前状态",',
-    '      "firstSeen": "首次出现章节",',
-    '      "lastSeen": "最近出现章节",',
-    '      "notes": ["备注"]',
-    "    }],",
-    '    "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 3 }],',
-    '    "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
-    '    "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "active", "importance": 4 }],',
-    '    "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "active", "importance": 5 }],',
-    '    "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 4 }],',
-    '    "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 5 }],',
-    '    "analyzedChapterIds": ["当前章节 id"]',
-    "  },",
-    '  "note": "简短状态"',
-    "}",
-  ].join("\n")
-}
-
-function plotAgentPrompt(project: ProjectPayload | undefined) {
   const memory = project?.memory ?? fallbackMemory
   const chapter = project?.chapter
 
   return [
+    prompts.chapterAnalyze,
+    prompts.plotAnalyze,
     "任务：只分析当前章节的剧情推进和时间线，输出本章增量，不要重写完整项目记忆。",
     "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
     "已有轻量剧情记忆：",
@@ -941,11 +902,16 @@ function plotAgentPrompt(project: ProjectPayload | undefined) {
   ].join("\n")
 }
 
-function characterAgentPrompt(project: ProjectPayload | undefined) {
+function characterAgentPrompt(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>
+) {
   const memory = project?.memory ?? fallbackMemory
   const chapter = project?.chapter
 
   return [
+    prompts.chapterAnalyze,
+    prompts.characterAnalyze,
     "任务：只分析当前章节的角色信息，输出本章出现或状态变化的角色增量。",
     "优先复用已有角色 id/name/aliases；不确定同一人时在 notes 中说明，不要硬合并。",
     "已有角色索引：",
@@ -990,11 +956,16 @@ function characterAgentPrompt(project: ProjectPayload | undefined) {
   ].join("\n")
 }
 
-function settingStyleAgentPrompt(project: ProjectPayload | undefined) {
+function settingStyleAgentPrompt(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>
+) {
   const memory = project?.memory ?? fallbackMemory
   const chapter = project?.chapter
 
   return [
+    prompts.chapterAnalyze,
+    prompts.settingStyleAnalyze,
     "任务：只分析当前章节的设定、风格、伏笔、金手指和续写约束，输出本章增量。",
     "文本风格只能描述当前项目文本特征，不要提任何现实作者。",
     "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
@@ -1024,10 +995,14 @@ function settingStyleAgentPrompt(project: ProjectPayload | undefined) {
   ].join("\n")
 }
 
-function memoryCompactPrompt(project: ProjectPayload | undefined) {
+function memoryCompactPrompt(
+  project: ProjectPayload | undefined,
+  prompt: string
+) {
   const memory = project?.memory ?? fallbackMemory
 
   return [
+    prompt,
     "任务：梳理当前项目记忆，去重、合并近义条目、压缩过长内容，保留长期影响续写的信息。",
     "不要删除 analyzedChapterIds，不要新增章节事实；只整理已有记忆。角色 id 尽量保持稳定。",
     "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
