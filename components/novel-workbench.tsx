@@ -360,6 +360,9 @@ const promptOptions = sceneOptions.map(({ key, label, description }) => ({
   label: key === "chapterAnalyze" ? "搜刮通用提示词" : `${label}提示词`,
   description,
 }))
+const modelSceneOptions = sceneOptions.filter(
+  (scene) => scene.key !== "chapterAnalyze"
+)
 
 const defaultSettings: AppSettings = {
   providers: [
@@ -1834,30 +1837,14 @@ export function NovelWorkbench() {
       for (let index = 0; index < total; index += 1) {
         const written = await writeNextChapter(current, index + 1, total)
         const saved = await saveProject(written.project, false)
-        const writtenChapter =
-          saved.chapters.find((chapter) => chapter.id === written.chapterId) ??
-          saved.chapters.at(-1)
 
-        if (!writtenChapter) {
-          throw new Error("missing written chapter")
-        }
-
-        setAnalysisActivity((activity) => ({
-          ...activity,
-          status: "running",
-          currentTitle: `搜刮：${writtenChapter.title}`,
-          currentChapterIndex: writtenChapter.index,
-          chapterStartedAt: Date.now(),
-          lastHighlights: [],
-          logName: `${writtenChapter.id}.json`,
-        }))
-        current = await analyzeChapterAndSave(saved, writtenChapter)
+        current = saved
         setProject(current)
         setAnalysisProgress({ done: index + 1, total })
       }
 
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.success(`已续写并沉淀 ${total} 章`)
+      toast.success(`已续写 ${total} 章`)
     } catch {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.warning("AI 续写中断，已保存完成的章节")
@@ -4268,15 +4255,82 @@ function ChapterAnalyzeSelect({
   onPickChapter: (chapterId: string) => void
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const selectedItemRef = useRef<HTMLButtonElement | null>(null)
+  const [panelStyle, setPanelStyle] = useState({
+    left: 0,
+    top: 0,
+    width: 320,
+    maxHeight: 360,
+  })
   const selectedSet = new Set(selectedIds)
   const selectedChapters = chapters.filter((chapter) =>
     selectedSet.has(chapter.id)
   )
+  const firstSelectedChapterId = selectedChapters[0]?.id
   const pendingIds = chapters
     .filter((chapter) => !analyzedChapterIds.has(chapter.id))
     .map((chapter) => chapter.id)
 
   useCloseOnOutsideClick(open, rootRef, () => onOpenChange(false))
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    function updatePanelRect() {
+      const rect = buttonRef.current?.getBoundingClientRect()
+      if (!rect) {
+        return
+      }
+
+      const gap = 8
+      const viewportPadding = 12
+      const minWidth = Math.max(320, rect.width)
+      const width = Math.min(minWidth, window.innerWidth - viewportPadding * 2)
+      const left = Math.min(
+        Math.max(viewportPadding, rect.left),
+        window.innerWidth - width - viewportPadding
+      )
+      const below = window.innerHeight - rect.bottom - gap - viewportPadding
+      const above = rect.top - gap - viewportPadding
+      const openUp = below < 320 && above > below
+      const availableHeight = openUp ? above : below
+      const maxHeight = Math.min(420, Math.max(120, availableHeight))
+
+      setPanelStyle({
+        left,
+        top: openUp
+          ? Math.max(viewportPadding, rect.top - gap - maxHeight)
+          : rect.bottom + gap,
+        width,
+        maxHeight,
+      })
+    }
+
+    updatePanelRect()
+    window.addEventListener("resize", updatePanelRect)
+    window.addEventListener("scroll", updatePanelRect, true)
+
+    return () => {
+      window.removeEventListener("resize", updatePanelRect)
+      window.removeEventListener("scroll", updatePanelRect, true)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    window.requestAnimationFrame(() => {
+      selectedItemRef.current?.scrollIntoView({
+        block: "center",
+      })
+    })
+  }, [open, selectedIds.join("|")])
 
   useEffect(() => {
     if (disabled && open) {
@@ -4287,17 +4341,23 @@ function ChapterAnalyzeSelect({
   return (
     <div ref={rootRef} className="relative min-w-0 flex-1">
       <Button
+        ref={buttonRef}
         type="button"
         variant="outline"
-        className="w-full justify-between"
+        className="h-10 w-full justify-between rounded-md bg-background px-3"
         disabled={disabled}
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="truncate">
-          {selectedChapters.length > 0
-            ? formatChapterPreview(selectedChapters)
-            : "选择章节"}
+        <span className="flex min-w-0 flex-col items-start text-left">
+          <span className="max-w-full truncate text-sm">
+            {selectedChapters.length > 0
+              ? formatChapterPreview(selectedChapters)
+              : "选择章节"}
+          </span>
+          <span className="text-[0.68rem] leading-3 text-muted-foreground">
+            已选 {selectedChapters.length} / {chapters.length}
+          </span>
         </span>
         {open ? (
           <ChevronDownIcon data-icon="inline-end" />
@@ -4306,8 +4366,28 @@ function ChapterAnalyzeSelect({
         )}
       </Button>
       {open ? (
-        <div className="absolute top-full left-0 z-50 mt-2 w-full rounded-lg border bg-popover p-2 text-popover-foreground shadow-lg">
-          <div className="mb-2 flex gap-2">
+        <div
+          className="fixed z-50 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl"
+          style={{
+            left: panelStyle.left,
+            top: panelStyle.top,
+            width: panelStyle.width,
+          }}
+        >
+          <div className="border-b p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium">选择搜刮章节</div>
+                <div className="truncate text-xs text-muted-foreground">
+                  已搜刮灰色显示，当前选中高亮
+                </div>
+              </div>
+              <Badge variant="secondary">
+                {selectedChapters.length || 0} 章
+              </Badge>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 border-b p-2">
             <Button
               type="button"
               variant="outline"
@@ -4333,8 +4413,8 @@ function ChapterAnalyzeSelect({
               清空
             </Button>
           </div>
-          <ScrollArea className="max-h-72">
-            <div className="flex flex-col gap-1">
+          <ScrollArea style={{ maxHeight: panelStyle.maxHeight }}>
+            <div ref={listRef} className="flex flex-col gap-1 p-2">
               {chapters.map((chapter) => {
                 const analyzed = analyzedChapterIds.has(chapter.id)
                 const selected = selectedSet.has(chapter.id)
@@ -4342,17 +4422,33 @@ function ChapterAnalyzeSelect({
                 return (
                   <button
                     key={chapter.id}
+                    ref={
+                      chapter.id === firstSelectedChapterId
+                        ? selectedItemRef
+                        : undefined
+                    }
                     type="button"
                     className={cn(
-                      "flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
-                      analyzed ? "text-muted-foreground" : "text-foreground",
-                      selected ? "border-primary/40 bg-primary/10" : ""
+                      "flex min-h-10 items-center gap-2 rounded-md border px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                      analyzed
+                        ? "border-transparent text-muted-foreground"
+                        : "border-transparent text-foreground",
+                      selected
+                        ? "border-primary/50 bg-primary/10 text-foreground shadow-sm"
+                        : ""
                     )}
                     onClick={() => onPickChapter(chapter.id)}
                   >
-                    <span className="flex size-4 shrink-0 items-center justify-center">
+                    <span
+                      className={cn(
+                        "flex size-5 shrink-0 items-center justify-center rounded-full border",
+                        selected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-muted-foreground/30"
+                      )}
+                    >
                       {selected ? (
-                        <CheckCircle2Icon className="size-4 text-primary" />
+                        <CheckCircle2Icon className="size-3.5" />
                       ) : null}
                     </span>
                     <span className="min-w-0 flex-1 truncate">
@@ -6043,7 +6139,7 @@ function SettingsPanel({
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
-                    {sceneOptions.map((scene) => (
+                    {modelSceneOptions.map((scene) => (
                       <SceneSelect
                         key={scene.key}
                         label={scene.label}
