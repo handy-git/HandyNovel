@@ -93,7 +93,9 @@ const requestSchema = z.object({
   mode: z.enum(["analyze", "chapterAnalyze", "continue", "memoryCompact"]),
   project: projectPayloadSchema.optional(),
   stream: z.boolean().optional(),
-  agents: z.array(z.enum(["plot", "characters", "settingStyle"])).optional(),
+  agents: z
+    .array(z.enum(["plot", "timeline", "characters", "setting", "style"]))
+    .optional(),
   agentResults: z.record(z.string(), z.unknown()).optional(),
   providerOverrideId: z.string().optional(),
 })
@@ -113,6 +115,10 @@ const memoryCompactResponseSchema = z.object({
 const plotAgentResponseSchema = z.object({
   summary: z.string(),
   outline: z.array(memoryItemSchema),
+  note: z.string().optional(),
+})
+
+const timelineAgentResponseSchema = z.object({
   timeline: z.array(memoryItemSchema),
   note: z.string().optional(),
 })
@@ -122,12 +128,16 @@ const characterAgentResponseSchema = z.object({
   note: z.string().optional(),
 })
 
-const settingStyleAgentResponseSchema = z.object({
-  style: z.array(memoryItemSchema),
+const settingAgentResponseSchema = z.object({
   unresolved: z.array(memoryItemSchema),
   goldenFinger: z.array(memoryItemSchema),
   worldbuilding: z.array(memoryItemSchema),
   constraints: z.array(memoryItemSchema),
+  note: z.string().optional(),
+})
+
+const styleAgentResponseSchema = z.object({
+  style: z.array(memoryItemSchema),
   note: z.string().optional(),
 })
 
@@ -143,7 +153,7 @@ type AiResponse =
   | z.infer<typeof chapterAnalyzeResponseSchema>
   | z.infer<typeof memoryCompactResponseSchema>
   | z.infer<typeof continueResponseSchema>
-type ChapterAgentKey = "plot" | "characters" | "settingStyle"
+type ChapterAgentKey = "plot" | "timeline" | "characters" | "setting" | "style"
 type ChapterAgentResult =
   | {
       agent: "plot"
@@ -152,16 +162,28 @@ type ChapterAgentResult =
       data: z.infer<typeof plotAgentResponseSchema>
     }
   | {
+      agent: "timeline"
+      label: string
+      elapsedMs: number
+      data: z.infer<typeof timelineAgentResponseSchema>
+    }
+  | {
       agent: "characters"
       label: string
       elapsedMs: number
       data: z.infer<typeof characterAgentResponseSchema>
     }
   | {
-      agent: "settingStyle"
+      agent: "setting"
       label: string
       elapsedMs: number
-      data: z.infer<typeof settingStyleAgentResponseSchema>
+      data: z.infer<typeof settingAgentResponseSchema>
+    }
+  | {
+      agent: "style"
+      label: string
+      elapsedMs: number
+      data: z.infer<typeof styleAgentResponseSchema>
     }
 
 const fallbackMemory: Memory = {
@@ -179,23 +201,36 @@ const fallbackMemory: Memory = {
 const defaultThinking = { thinking: { type: "disabled" } } as const
 const chapterAgentKeys: ChapterAgentKey[] = [
   "plot",
+  "timeline",
   "characters",
-  "settingStyle",
+  "setting",
+  "style",
 ]
 const chapterAgentScenes: Record<ChapterAgentKey, SceneKey> = {
   plot: "plotAnalyze",
+  timeline: "timelineAnalyze",
   characters: "characterAnalyze",
-  settingStyle: "settingStyleAnalyze",
+  setting: "settingAnalyze",
+  style: "styleAnalyze",
 }
 const chapterAgentConfigs = {
   plot: {
-    label: "剧情 + 时间线 Agent",
-    description: "抽取本章事件、大纲推进和时间线节点",
+    label: "剧情 Agent",
+    description: "抽取本章事件和大纲推进",
     scene: chapterAgentScenes.plot,
     schema: plotAgentResponseSchema,
     system:
-      "你是小说剧情分析 Agent，只负责剧情、主线推进和时间线。不要分析角色细节和文风。只输出 JSON。",
+      "你是小说剧情分析 Agent，只负责剧情和主线推进。不要分析角色细节、时间线、设定或文风。只输出 JSON。",
     prompt: plotAgentPrompt,
+  },
+  timeline: {
+    label: "时间线 Agent",
+    description: "抽取时间线节点、事件顺序和因果承接",
+    scene: chapterAgentScenes.timeline,
+    schema: timelineAgentResponseSchema,
+    system:
+      "你是小说时间线分析 Agent，只负责事件顺序、阶段变化和因果承接。不要分析大纲、角色、设定或文风。只输出 JSON。",
+    prompt: timelineAgentPrompt,
   },
   characters: {
     label: "角色 Agent",
@@ -206,14 +241,23 @@ const chapterAgentConfigs = {
       "你是小说角色分析 Agent，只负责角色身份、关系、状态和能力变化。不要改写大纲。只输出 JSON。",
     prompt: characterAgentPrompt,
   },
-  settingStyle: {
-    label: "设定 + 风格 Agent",
-    description: "抽取世界观、伏笔、金手指、约束和文本风格",
-    scene: chapterAgentScenes.settingStyle,
-    schema: settingStyleAgentResponseSchema,
+  setting: {
+    label: "设定 Agent",
+    description: "抽取伏笔、金手指、世界观和续写约束",
+    scene: chapterAgentScenes.setting,
+    schema: settingAgentResponseSchema,
     system:
-      "你是小说设定与风格分析 Agent，只负责设定、伏笔、金手指、约束和文本特征。不要声称模仿现实作者。只输出 JSON。",
-    prompt: settingStyleAgentPrompt,
+      "你是小说设定分析 Agent，只负责伏笔、金手指、世界观和续写约束。不要分析角色细节或文风。只输出 JSON。",
+    prompt: settingAgentPrompt,
+  },
+  style: {
+    label: "风格 Agent",
+    description: "抽取文本风格、叙事节奏和表达习惯",
+    scene: chapterAgentScenes.style,
+    schema: styleAgentResponseSchema,
+    system:
+      "你是小说风格分析 Agent，只负责当前项目文本风格。不要声称模仿任何现实作者。只输出 JSON。",
+    prompt: styleAgentPrompt,
   },
 } as const
 
@@ -521,7 +565,7 @@ async function callMemoryCompact(project: ProjectPayload | undefined) {
     throw new Error("未配置记忆梳理模型，请先检查场景绑定")
   }
 
-  const client = await createClient("memoryCompact")
+  const client = await createClient("memoryCompact", provider)
   const completion = await client.chat.completions.create({
     ...defaultThinking,
     model: provider.model,
@@ -878,14 +922,13 @@ function plotAgentPrompt(
   return [
     prompts.chapterAnalyze,
     prompts.plotAnalyze,
-    "任务：只分析当前章节的剧情推进和时间线，输出本章增量，不要重写完整项目记忆。",
+    "任务：只分析当前章节的剧情推进和大纲变化，输出本章增量，不要重写完整项目记忆。",
     "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
     "已有轻量剧情记忆：",
     JSON.stringify(
       {
         摘要: memory.summary,
         大纲: formatPromptMemoryItems(memory.outline).slice(-20),
-        时间线: formatPromptMemoryItems(memory.timeline).slice(-20),
       },
       null,
       2
@@ -896,6 +939,35 @@ function plotAgentPrompt(
     "{",
     '  "summary": "本章后项目全局状态，120字内",',
     '  "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
+    '  "note": "简短状态"',
+    "}",
+  ].join("\n")
+}
+
+function timelineAgentPrompt(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>
+) {
+  const memory = project?.memory ?? fallbackMemory
+  const chapter = project?.chapter
+
+  return [
+    prompts.chapterAnalyze,
+    prompts.timelineAnalyze,
+    "任务：只分析当前章节的时间线节点、事件顺序、阶段变化和因果承接，输出本章增量。",
+    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "已有轻量时间线记忆：",
+    JSON.stringify(
+      {
+        时间线: formatPromptMemoryItems(memory.timeline).slice(-30),
+      },
+      null,
+      2
+    ),
+    "当前章节：",
+    JSON.stringify(chapter ?? null, null, 2),
+    "请只输出以下 JSON：",
+    "{",
     '  "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
     '  "note": "简短状态"',
     "}",
@@ -956,7 +1028,7 @@ function characterAgentPrompt(
   ].join("\n")
 }
 
-function settingStyleAgentPrompt(
+function settingAgentPrompt(
   project: ProjectPayload | undefined,
   prompts: Record<SceneKey, string>
 ) {
@@ -965,14 +1037,12 @@ function settingStyleAgentPrompt(
 
   return [
     prompts.chapterAnalyze,
-    prompts.settingStyleAnalyze,
-    "任务：只分析当前章节的设定、风格、伏笔、金手指和续写约束，输出本章增量。",
-    "文本风格只能描述当前项目文本特征，不要提任何现实作者。",
+    prompts.settingAnalyze,
+    "任务：只分析当前章节的伏笔、金手指、世界观和续写约束，输出本章增量。",
     "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
     "已有轻量设定记忆：",
     JSON.stringify(
       {
-        风格: formatPromptMemoryItems(memory.style).slice(-15),
         伏笔: formatPromptMemoryItems(memory.unresolved).slice(-20),
         金手指: formatPromptMemoryItems(memory.goldenFinger).slice(-20),
         世界观: formatPromptMemoryItems(memory.worldbuilding).slice(-20),
@@ -985,11 +1055,41 @@ function settingStyleAgentPrompt(
     JSON.stringify(chapter ?? null, null, 2),
     "请只输出以下 JSON：",
     "{",
-    '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 3 }],',
     '  "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "active", "importance": 4 }],',
     '  "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "active", "importance": 5 }],',
     '  "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 4 }],',
     '  "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 5 }],',
+    '  "note": "简短状态"',
+    "}",
+  ].join("\n")
+}
+
+function styleAgentPrompt(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>
+) {
+  const memory = project?.memory ?? fallbackMemory
+  const chapter = project?.chapter
+
+  return [
+    prompts.chapterAnalyze,
+    prompts.styleAnalyze,
+    "任务：只分析当前章节体现出来的文本风格，输出本章增量。",
+    "文本风格只能描述当前项目文本特征，不要提任何现实作者。",
+    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "已有轻量风格记忆：",
+    JSON.stringify(
+      {
+        风格: formatPromptMemoryItems(memory.style).slice(-20),
+      },
+      null,
+      2
+    ),
+    "当前章节：",
+    JSON.stringify(chapter ?? null, null, 2),
+    "请只输出以下 JSON：",
+    "{",
+    '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 3 }],',
     '  "note": "简短状态"',
     "}",
   ].join("\n")
@@ -1042,26 +1142,32 @@ function buildChapterAnalyzeResponse(
     (result): result is Extract<ChapterAgentResult, { agent: "plot" }> =>
       result.agent === "plot"
   )
+  const timeline = results.find(
+    (result): result is Extract<ChapterAgentResult, { agent: "timeline" }> =>
+      result.agent === "timeline"
+  )
   const characters = results.find(
     (result): result is Extract<ChapterAgentResult, { agent: "characters" }> =>
       result.agent === "characters"
   )
-  const settingStyle = results.find(
-    (
-      result
-    ): result is Extract<ChapterAgentResult, { agent: "settingStyle" }> =>
-      result.agent === "settingStyle"
+  const setting = results.find(
+    (result): result is Extract<ChapterAgentResult, { agent: "setting" }> =>
+      result.agent === "setting"
+  )
+  const style = results.find(
+    (result): result is Extract<ChapterAgentResult, { agent: "style" }> =>
+      result.agent === "style"
   )
   const memory = mergeMemory(base, {
     summary: plot?.data.summary || base.summary,
     outline: plot?.data.outline ?? [],
     characters: normalizeReturnedCharacters(characters?.data.characters ?? []),
-    timeline: plot?.data.timeline ?? [],
-    style: settingStyle?.data.style ?? [],
-    unresolved: settingStyle?.data.unresolved ?? [],
-    goldenFinger: settingStyle?.data.goldenFinger ?? [],
-    worldbuilding: settingStyle?.data.worldbuilding ?? [],
-    constraints: settingStyle?.data.constraints ?? [],
+    timeline: timeline?.data.timeline ?? [],
+    style: style?.data.style ?? [],
+    unresolved: setting?.data.unresolved ?? [],
+    goldenFinger: setting?.data.goldenFinger ?? [],
+    worldbuilding: setting?.data.worldbuilding ?? [],
+    constraints: setting?.data.constraints ?? [],
     analyzedChapterIds: chapter?.id ? [chapter.id] : [],
   })
 

@@ -178,8 +178,41 @@ type AnalysisActivity = {
   outputTokens: number
   runStats: AnalysisRunStats
   agents: AnalysisAgentStatus[]
+  chapters: AnalysisChapterRun[]
+  compactions: AnalysisCompactRun[]
   lastHighlights: string[]
   logName: string
+}
+
+type AnalysisChapterRun = {
+  id: string
+  index: number
+  title: string
+  status: "pending" | "running" | "done" | "error" | "skipped"
+  attempts: AnalysisChapterAttempt[]
+}
+
+type AnalysisChapterAttempt = {
+  id: string
+  providerLabel: string
+  status: "running" | "done" | "error"
+  startedAt: number
+  finishedAt: number
+  elapsedMs: number
+  message: string
+}
+
+type AnalysisCompactRun = {
+  id: string
+  source: "auto" | "manual"
+  afterChapterIndex: number
+  afterChapterTitle: string
+  analyzedCount: number
+  status: "running" | "done" | "error"
+  startedAt: number
+  finishedAt: number
+  elapsedMs: number
+  message: string
 }
 
 type AnalysisAgentStatus = {
@@ -194,11 +227,18 @@ type AnalysisAgentStatus = {
   result?: unknown
 }
 
-type ChapterAgentKey = "plot" | "characters" | "settingStyle"
+type ChapterAgentKey = "plot" | "timeline" | "characters" | "setting" | "style"
 type ChapterAgentResults = Partial<Record<ChapterAgentKey, unknown>>
 
 const currentSceneProviderValue = "__current_scene_provider__"
 type RetryProviderValue = string | typeof currentSceneProviderValue
+const chapterAgentKeys: ChapterAgentKey[] = [
+  "plot",
+  "timeline",
+  "characters",
+  "setting",
+  "style",
+]
 
 type AnalysisRunStats = {
   count: number
@@ -276,12 +316,17 @@ const sceneOptions: Array<{
   {
     key: "chapterAnalyze",
     label: "搜刮通用",
-    description: "三路章节 Agent 共用的搜刮原则。",
+    description: "五路章节 Agent 共用的搜刮原则。",
   },
   {
     key: "plotAnalyze",
-    label: "剧情 + 时间线 Agent",
-    description: "处理大纲推进、剧情摘要和时间线。",
+    label: "剧情 Agent",
+    description: "处理大纲推进和剧情摘要。",
+  },
+  {
+    key: "timelineAnalyze",
+    label: "时间线 Agent",
+    description: "处理时间线节点、事件顺序和因果承接。",
   },
   {
     key: "characterAnalyze",
@@ -289,9 +334,14 @@ const sceneOptions: Array<{
     description: "处理角色身份、关系、能力和状态。",
   },
   {
-    key: "settingStyleAnalyze",
-    label: "设定 + 风格 Agent",
-    description: "处理设定、风格、伏笔、金手指和约束。",
+    key: "settingAnalyze",
+    label: "设定 Agent",
+    description: "处理伏笔、金手指、世界观和约束。",
+  },
+  {
+    key: "styleAnalyze",
+    label: "风格 Agent",
+    description: "处理文本风格、叙事节奏和表达习惯。",
   },
   {
     key: "memoryCompact",
@@ -324,8 +374,10 @@ const defaultSettings: AppSettings = {
   sceneProviderIds: {
     chapterAnalyze: "默认模型",
     plotAnalyze: "默认模型",
+    timelineAnalyze: "默认模型",
     characterAnalyze: "默认模型",
-    settingStyleAnalyze: "默认模型",
+    settingAnalyze: "默认模型",
+    styleAnalyze: "默认模型",
     memoryCompact: "默认模型",
     continue: "默认模型",
   },
@@ -333,11 +385,15 @@ const defaultSettings: AppSettings = {
     chapterAnalyze:
       "逐章分析当前章节，只保留能长期影响续写的核心信息。基于当前记忆结构提取增量，不臆造未出现事实。输出 JSON，不要解释。",
     plotAnalyze:
-      "只分析剧情推进、大纲变化和时间线节点。保留长期影响续写的信息，忽略角色外貌、文风和设定细节。",
+      "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
+    timelineAnalyze:
+      "只分析时间线节点、事件顺序、阶段变化和因果承接。不要输出大纲、角色、风格或设定。",
     characterAnalyze:
       "只分析角色身份、别名、关系、动机、能力和状态变化。优先复用已有角色，不确定时在 notes 中说明。",
-    settingStyleAnalyze:
-      "只分析设定、文本风格、伏笔、金手指、世界观和续写约束。风格只能描述当前项目文本特征，不提任何现实作者。",
+    settingAnalyze:
+      "只分析伏笔、金手指、世界观和续写约束。保留会影响后续剧情的规则、能力、势力、限制和未解悬念。",
+    styleAnalyze:
+      "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
     memoryCompact:
       "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。不要新增章节事实，角色 id 尽量保持稳定。",
     continue:
@@ -402,6 +458,8 @@ export function NovelWorkbench() {
     outputTokens: 0,
     runStats: createEmptyRunStats(),
     agents: [],
+    chapters: [],
+    compactions: [],
     lastHighlights: [],
     logName: "",
   })
@@ -904,11 +962,16 @@ export function NovelWorkbench() {
       outputTokens: 0,
       runStats: createEmptyRunStats(),
       agents: [],
+      chapters: pending.map((chapter) => createChapterRun(chapter)),
+      compactions: [],
       lastHighlights: [],
       logName: "",
     })
     let current = project
     let hasSkippedChapter = false
+    let lastAutoCompactAnalyzeCount =
+      Math.floor(current.memory.analyzedChapterIds.length / compactInterval) *
+      compactInterval
 
     try {
       for (
@@ -931,12 +994,15 @@ export function NovelWorkbench() {
           )
           if (nextProject) {
             current = nextProject
+            const analyzedCount = current.memory.analyzedChapterIds.length
             if (
               !wasAnalyzed &&
-              current.memory.analyzedChapterIds.length > 0 &&
-              current.memory.analyzedChapterIds.length % compactInterval === 0
+              analyzedCount > 0 &&
+              analyzedCount - lastAutoCompactAnalyzeCount >= compactInterval
             ) {
               current = await compactMemoryAndSave(current, "auto")
+              lastAutoCompactAnalyzeCount =
+                current.memory.analyzedChapterIds.length
             }
           } else if (!shouldStopAnalyzeRef.current) {
             hasSkippedChapter = true
@@ -981,7 +1047,9 @@ export function NovelWorkbench() {
     total: number,
     retryDelayMs: number
   ) {
-    for (let retryCount = 0; retryCount <= maxAnalyzeRetries; retryCount += 1) {
+    const retryLimit = getAnalyzeRetryLimit(settings.providers)
+
+    for (let retryCount = 0; retryCount <= retryLimit; retryCount += 1) {
       if (shouldStopAnalyzeRef.current) {
         return null
       }
@@ -1004,18 +1072,21 @@ export function NovelWorkbench() {
           chapter,
           chapterLabel
         )
-        if (retryCount >= maxAnalyzeRetries) {
+        if (retryCount >= retryLimit) {
           setAnalysisError({
             chapterLabel,
             message,
             retryCount,
-            maxRetries: maxAnalyzeRetries,
+            maxRetries: retryLimit,
             nextRetryAt: 0,
             skipped: true,
           })
-          toast.error(`${chapterLabel} 搜刮失败 3 次，已跳过`)
+          markChapterSkipped(chapter.id)
+          toast.error(`${chapterLabel} 重试 ${retryLimit} 次仍失败，已跳过`)
           if (total === 1) {
-            throw new Error(`${chapterLabel} 搜刮失败 3 次，本章结果未保存`)
+            throw new Error(
+              `${chapterLabel} 重试 ${retryLimit} 次仍失败，本章结果未保存`
+            )
           }
           return null
         }
@@ -1038,7 +1109,7 @@ export function NovelWorkbench() {
           chapterLabel,
           message,
           retryCount: retryCount + 1,
-          maxRetries: maxAnalyzeRetries,
+          maxRetries: retryLimit,
           nextRetryAt,
           skipped: false,
           autoRetryProviderName,
@@ -1078,6 +1149,136 @@ export function NovelWorkbench() {
     })
   }
 
+  function startChapterAttempt(
+    chapter: NovelProject["chapters"][number],
+    providerLabel: string
+  ) {
+    const attempt: AnalysisChapterAttempt = {
+      id: `${chapter.id}-${Date.now()}`,
+      providerLabel,
+      status: "running",
+      startedAt: Date.now(),
+      finishedAt: 0,
+      elapsedMs: 0,
+      message: "运行中",
+    }
+
+    setAnalysisActivity((activity) => {
+      const chapters = activity.chapters.some((item) => item.id === chapter.id)
+        ? activity.chapters
+        : [...activity.chapters, createChapterRun(chapter)]
+
+      return {
+        ...activity,
+        chapters: chapters.map((item) =>
+          item.id === chapter.id
+            ? {
+                ...item,
+                status: "running",
+                attempts: [...item.attempts, attempt],
+              }
+            : item
+        ),
+      }
+    })
+
+    return attempt.id
+  }
+
+  function finishChapterAttempt(
+    chapterId: string,
+    attemptId: string,
+    status: "done" | "error",
+    message: string
+  ) {
+    const finishedAt = Date.now()
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      chapters: activity.chapters.map((chapter) =>
+        chapter.id === chapterId
+          ? {
+              ...chapter,
+              status,
+              attempts: chapter.attempts.map((attempt) =>
+                attempt.id === attemptId
+                  ? {
+                      ...attempt,
+                      status,
+                      finishedAt,
+                      elapsedMs: finishedAt - attempt.startedAt,
+                      message,
+                    }
+                  : attempt
+              ),
+            }
+          : chapter
+      ),
+    }))
+  }
+
+  function markChapterSkipped(chapterId: string) {
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      chapters: activity.chapters.map((chapter) =>
+        chapter.id === chapterId ? { ...chapter, status: "skipped" } : chapter
+      ),
+    }))
+  }
+
+  function startCompactRun(
+    current: NovelProject,
+    source: "auto" | "manual",
+    startedAt: number
+  ) {
+    const latestAnalyzedChapterId = current.memory.analyzedChapterIds.at(-1)
+    const afterChapter = current.chapters.find(
+      (chapter) => chapter.id === latestAnalyzedChapterId
+    )
+    const compactRun: AnalysisCompactRun = {
+      id: `compact-${startedAt}`,
+      source,
+      afterChapterIndex: afterChapter?.index ?? 0,
+      afterChapterTitle: afterChapter?.title ?? "",
+      analyzedCount: current.memory.analyzedChapterIds.length,
+      status: "running",
+      startedAt,
+      finishedAt: 0,
+      elapsedMs: 0,
+      message: "梳理中",
+    }
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      compactions: [...activity.compactions, compactRun],
+    }))
+
+    return compactRun.id
+  }
+
+  function finishCompactRun(
+    compactRunId: string,
+    status: "done" | "error",
+    message: string
+  ) {
+    const finishedAt = Date.now()
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      compactions: activity.compactions.map((compact) =>
+        compact.id === compactRunId
+          ? {
+              ...compact,
+              status,
+              finishedAt,
+              elapsedMs: finishedAt - compact.startedAt,
+              message,
+            }
+          : compact
+      ),
+    }))
+  }
+
   async function analyzeChapterAndSave(
     current: NovelProject,
     chapter: NovelProject["chapters"][number]
@@ -1108,6 +1309,15 @@ export function NovelWorkbench() {
     const nextAgents = retryingAgents
       ? markAgentsRetrying(analysisAgentsRef.current, retryingAgents)
       : []
+    const attemptId = startChapterAttempt(
+      chapter,
+      getAnalyzeAttemptProviderLabel(
+        providerOverrideId,
+        retryingAgents,
+        settings.sceneProviderIds,
+        settings.providers
+      )
+    )
     analysisAgentsRef.current = nextAgents
 
     setAnalysisActivity((activity) => {
@@ -1126,54 +1336,66 @@ export function NovelWorkbench() {
       chapterAgentResultsRef.current = {}
     }
 
-    const response = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(requestPayload),
-    })
-    if (!response.ok) {
-      const message = await readResponseError(response)
-      throw new Error(
-        cleanChapterError(
-          message || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
-          chapter
+    try {
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+      })
+      if (!response.ok) {
+        const message = await readResponseError(response)
+        throw new Error(
+          cleanChapterError(
+            message || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
+            chapter
+          )
         )
-      )
-    }
-    if (!response.body) {
-      throw new Error(
-        `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
-      )
-    }
+      }
+      if (!response.body) {
+        throw new Error(
+          `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
+        )
+      }
 
-    const data = await readAnalyzeStream(response, chapter)
-    if (data.mode !== "chapterAnalyze" || !data.memory) {
-      throw new Error(
-        `${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`
-      )
-    }
+      const data = await readAnalyzeStream(response, chapter)
+      if (data.mode !== "chapterAnalyze" || !data.memory) {
+        throw new Error(
+          `${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`
+        )
+      }
 
-    const outputTokens = estimateTokens(data)
-    setAnalysisActivity((activity) => ({
-      ...activity,
-      outputTokens: activity.outputTokens + outputTokens,
-      runStats: addRunStat(
-        activity.runStats,
-        inputTokens + outputTokens,
-        Date.now() - startedAt
-      ),
-      lastHighlights: collectMemoryHighlights(data.memory),
-      logName: `${chapter.id}.json`,
-    }))
-    const memory = mergeMemory(current.memory, {
-      ...data.memory,
-      analyzedChapterIds: [
-        ...(data.memory?.analyzedChapterIds ?? []),
+      const outputTokens = estimateTokens(data)
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        outputTokens: activity.outputTokens + outputTokens,
+        runStats: addRunStat(
+          activity.runStats,
+          inputTokens + outputTokens,
+          Date.now() - startedAt
+        ),
+        lastHighlights: collectMemoryHighlights(data.memory),
+        logName: `${chapter.id}.json`,
+      }))
+      const memory = mergeMemory(current.memory, {
+        ...data.memory,
+        analyzedChapterIds: [
+          ...(data.memory?.analyzedChapterIds ?? []),
+          chapter.id,
+        ],
+      })
+      const saved = await saveProject({ ...current, memory }, false)
+      finishChapterAttempt(chapter.id, attemptId, "done", "搜刮成功")
+
+      return saved
+    } catch (error) {
+      finishChapterAttempt(
         chapter.id,
-      ],
-    })
-
-    return saveProject({ ...current, memory }, false)
+        attemptId,
+        "error",
+        error instanceof Error ? error.message : "搜刮失败"
+      )
+      throw error
+    }
   }
 
   async function readAnalyzeStream(
@@ -1464,6 +1686,7 @@ export function NovelWorkbench() {
   ) {
     setIsCompacting(true)
     const startedAt = Date.now()
+    const compactRunId = startCompactRun(current, source, startedAt)
     const requestPayload = {
       mode: "memoryCompact",
       project: {
@@ -1484,7 +1707,7 @@ export function NovelWorkbench() {
       agents: upsertAgentStatus(activity.agents, {
         id: "memoryCompact",
         label: "记忆梳理 Agent",
-        description: source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+        description: source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
         status: "running",
         startedAt,
         finishedAt: 0,
@@ -1506,6 +1729,7 @@ export function NovelWorkbench() {
       }
 
       const outputTokens = estimateTokens(data)
+      finishCompactRun(compactRunId, "done", "记忆梳理完成")
       setAnalysisActivity((activity) => ({
         ...activity,
         outputTokens: activity.outputTokens + outputTokens,
@@ -1518,7 +1742,7 @@ export function NovelWorkbench() {
           id: "memoryCompact",
           label: "记忆梳理 Agent",
           description:
-            source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+            source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
           status: "done",
           startedAt,
           finishedAt: Date.now(),
@@ -1537,13 +1761,18 @@ export function NovelWorkbench() {
       toast.success(source === "auto" ? "已自动梳理记忆" : "记忆梳理完成")
       return saved
     } catch (error) {
+      finishCompactRun(
+        compactRunId,
+        "error",
+        error instanceof Error ? error.message : "记忆梳理失败"
+      )
       setAnalysisActivity((activity) => ({
         ...activity,
         agents: upsertAgentStatus(activity.agents, {
           id: "memoryCompact",
           label: "记忆梳理 Agent",
           description:
-            source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+            source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
           status: "error",
           startedAt,
           finishedAt: Date.now(),
@@ -1594,6 +1823,8 @@ export function NovelWorkbench() {
       outputTokens: 0,
       runStats: createEmptyRunStats(),
       agents: [],
+      chapters: [],
+      compactions: [],
       lastHighlights: [],
       logName: "",
     })
@@ -2539,6 +2770,56 @@ function getChapterLabel(chapter: NovelProject["chapters"][number]) {
   )
 }
 
+function createChapterRun(
+  chapter: NovelProject["chapters"][number]
+): AnalysisChapterRun {
+  return {
+    id: chapter.id,
+    index: chapter.index,
+    title: chapter.title || getChapterLabel(chapter),
+    status: "pending",
+    attempts: [],
+  }
+}
+
+function getAnalyzeAttemptProviderLabel(
+  providerOverrideId: string | undefined,
+  agentIds: ChapterAgentKey[] | undefined,
+  sceneProviderIds: Record<SceneKey, string>,
+  providers: AiProvider[]
+) {
+  if (providerOverrideId) {
+    return (
+      getProviderName(
+        providers.find((provider) => provider.id === providerOverrideId) ?? {
+          id: providerOverrideId,
+          name: providerOverrideId,
+          apiKey: "",
+          baseUrl: "",
+          model: "",
+        }
+      ) || providerOverrideId
+    )
+  }
+
+  const targetAgentIds =
+    agentIds && agentIds.length > 0 ? agentIds : chapterAgentKeys
+  const providerNames = targetAgentIds
+    .map((agentId) => getAgentProviderId(agentId, sceneProviderIds, providers))
+    .map((providerId) =>
+      providers.find((provider) => provider.id === providerId)
+    )
+    .filter(Boolean)
+    .map((provider) => getProviderName(provider as AiProvider))
+  const uniqueProviderNames = Array.from(new Set(providerNames))
+
+  if (uniqueProviderNames.length === 0) {
+    return "按当前绑定"
+  }
+
+  return uniqueProviderNames.join(" / ")
+}
+
 function cleanChapterError(
   message: string,
   chapter: NovelProject["chapters"][number],
@@ -2685,18 +2966,24 @@ function getAgentStatusLabel(status: AnalysisAgentStatus["status"]) {
 }
 
 function isChapterAgentKey(value: string): value is ChapterAgentKey {
-  return ["plot", "characters", "settingStyle"].includes(value)
+  return chapterAgentKeys.includes(value as ChapterAgentKey)
 }
 
 function getAgentSceneKey(agentId: ChapterAgentKey): SceneKey {
   if (agentId === "plot") {
     return "plotAnalyze"
   }
+  if (agentId === "timeline") {
+    return "timelineAnalyze"
+  }
   if (agentId === "characters") {
     return "characterAnalyze"
   }
+  if (agentId === "setting") {
+    return "settingAnalyze"
+  }
 
-  return "settingStyleAnalyze"
+  return "styleAnalyze"
 }
 
 function getProviderName(provider: AiProvider) {
@@ -2760,6 +3047,10 @@ function getNextAutoRetryProviderId(
   const nextIndex = currentIndex >= 0 ? currentIndex + 1 : 0
 
   return providers[nextIndex % providers.length]?.id
+}
+
+function getAnalyzeRetryLimit(providers: AiProvider[]) {
+  return Math.max(maxAnalyzeRetries, Math.max(0, providers.length - 1))
 }
 
 function getFailedAgentIds(agents: AnalysisAgentStatus[]) {
@@ -3841,9 +4132,15 @@ function AiRunPanel({
               {currentChapterLabel}
             </CardDescription>
           </div>
-          <Badge variant={active ? "default" : "secondary"}>
-            {statusLabel}
-          </Badge>
+          <div className="flex shrink-0 items-center gap-2">
+            <ChapterRunSummary
+              chapters={activity.chapters}
+              compactions={activity.compactions}
+            />
+            <Badge variant={active ? "default" : "secondary"}>
+              {statusLabel}
+            </Badge>
+          </div>
         </div>
       </CardHeader>
       <CardContent>
@@ -4171,6 +4468,191 @@ function AnalysisErrorPanel({
   )
 }
 
+function ChapterRunSummary({
+  chapters,
+  compactions,
+}: {
+  chapters: AnalysisChapterRun[]
+  compactions: AnalysisCompactRun[]
+}) {
+  const [open, setOpen] = useState(false)
+  const [side, setSide] = useState<"top" | "bottom">("bottom")
+  const [openChapterId, setOpenChapterId] = useState("")
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const stats = getChapterRunStats(chapters)
+
+  if (chapters.length === 0 && compactions.length === 0) {
+    return null
+  }
+
+  function toggleOpen() {
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (rect) {
+      const spaceBelow = window.innerHeight - rect.bottom
+      setSide(spaceBelow < 360 && rect.top > spaceBelow ? "top" : "bottom")
+    }
+    setOpen((current) => !current)
+  }
+
+  return (
+    <div className="relative">
+      <Button ref={buttonRef} variant="outline" size="sm" onClick={toggleOpen}>
+        <CheckCircle2Icon data-icon="inline-start" />
+        成功 {stats.done}/{stats.total}
+        {compactions.length > 0 ? ` · 梳理 ${compactions.length}` : ""}
+      </Button>
+      {open ? (
+        <div
+          className={cn(
+            "absolute right-0 z-50 w-96 max-w-[calc(100vw-2rem)] rounded-md border bg-popover p-3 text-popover-foreground shadow-lg",
+            side === "top" ? "bottom-full mb-2" : "top-full mt-2"
+          )}
+        >
+          <div className="mb-3 grid grid-cols-5 gap-1.5">
+            <MetricItem label="成功" value={String(stats.done)} />
+            <MetricItem label="失败" value={String(stats.failed)} />
+            <MetricItem label="运行" value={String(stats.running)} />
+            <MetricItem label="梳理" value={String(compactions.length)} />
+            <MetricItem label="总数" value={String(stats.total)} />
+          </div>
+          <ScrollArea className="max-h-96">
+            <div className="flex flex-col gap-2 pr-2">
+              {compactions.length > 0 ? (
+                <div className="rounded-md border bg-background">
+                  <div className="border-b px-2 py-1.5 text-xs font-medium">
+                    记忆梳理
+                  </div>
+                  <div className="flex flex-col gap-1 px-2 py-2">
+                    {compactions.map((compact, index) => (
+                      <div
+                        key={compact.id}
+                        className="rounded-md bg-muted/50 p-2 text-xs leading-5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">
+                            第 {index + 1} 次 ·{" "}
+                            {compact.source === "auto" ? "自动" : "手动"}
+                          </span>
+                          <Badge
+                            variant={
+                              compact.status === "error"
+                                ? "destructive"
+                                : "secondary"
+                            }
+                          >
+                            {getCompactStatusLabel(compact.status)}
+                          </Badge>
+                        </div>
+                        <div className="mt-1 text-muted-foreground">
+                          {formatCompactAfterChapter(compact)}
+                        </div>
+                        <div className="text-muted-foreground">
+                          {compact.elapsedMs
+                            ? formatDuration(compact.elapsedMs)
+                            : "运行中"}{" "}
+                          · {compact.message}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {chapters.map((chapter) => {
+                const expandable =
+                  chapter.status === "error" ||
+                  chapter.status === "skipped" ||
+                  chapter.attempts.length > 1
+                const expanded = openChapterId === chapter.id
+                const latestAttempt = chapter.attempts.at(-1)
+
+                return (
+                  <div
+                    key={chapter.id}
+                    className="rounded-md border bg-background"
+                  >
+                    <button
+                      type="button"
+                      disabled={!expandable}
+                      className="flex w-full items-center gap-2 px-2 py-2 text-left text-xs disabled:cursor-default"
+                      onClick={() =>
+                        expandable &&
+                        setOpenChapterId((current) =>
+                          current === chapter.id ? "" : chapter.id
+                        )
+                      }
+                    >
+                      {expandable ? (
+                        expanded ? (
+                          <ChevronDownIcon className="size-3 shrink-0" />
+                        ) : (
+                          <ChevronRightIcon className="size-3 shrink-0" />
+                        )
+                      ) : (
+                        <span className="size-3 shrink-0" />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">
+                          第 {chapter.index} 章
+                        </span>
+                        <span className="block truncate text-muted-foreground">
+                          {latestAttempt?.providerLabel || chapter.title}
+                        </span>
+                      </span>
+                      <Badge
+                        variant={
+                          chapter.status === "error" ||
+                          chapter.status === "skipped"
+                            ? "destructive"
+                            : chapter.status === "done"
+                              ? "secondary"
+                              : "outline"
+                        }
+                      >
+                        {getChapterRunStatusLabel(chapter.status)}
+                      </Badge>
+                    </button>
+                    {expanded ? (
+                      <div className="flex flex-col gap-1 border-t px-2 py-2">
+                        {chapter.attempts.map((attempt, index) => (
+                          <div
+                            key={attempt.id}
+                            className="rounded-md bg-muted/50 p-2 text-xs leading-5"
+                          >
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="font-medium">
+                                第 {index + 1} 次 · {attempt.providerLabel}
+                              </span>
+                              <Badge
+                                variant={
+                                  attempt.status === "error"
+                                    ? "destructive"
+                                    : "secondary"
+                                }
+                              >
+                                {getAttemptStatusLabel(attempt.status)}
+                              </Badge>
+                            </span>
+                            <span className="mt-1 block text-muted-foreground">
+                              {attempt.elapsedMs
+                                ? formatDuration(attempt.elapsedMs)
+                                : "运行中"}{" "}
+                              · {attempt.message}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          </ScrollArea>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function AgentProgressList({
   agents,
   now,
@@ -4453,6 +4935,64 @@ function FocusCharacterSelect({
       ) : null}
     </div>
   )
+}
+
+function getChapterRunStats(chapters: AnalysisChapterRun[]) {
+  return {
+    total: chapters.length,
+    done: chapters.filter((chapter) => chapter.status === "done").length,
+    failed: chapters.filter(
+      (chapter) => chapter.status === "error" || chapter.status === "skipped"
+    ).length,
+    running: chapters.filter((chapter) => chapter.status === "running").length,
+  }
+}
+
+function getChapterRunStatusLabel(status: AnalysisChapterRun["status"]) {
+  if (status === "pending") {
+    return "待处理"
+  }
+  if (status === "running") {
+    return "运行中"
+  }
+  if (status === "done") {
+    return "成功"
+  }
+  if (status === "skipped") {
+    return "已跳过"
+  }
+
+  return "失败"
+}
+
+function getAttemptStatusLabel(status: AnalysisChapterAttempt["status"]) {
+  if (status === "running") {
+    return "运行中"
+  }
+  if (status === "done") {
+    return "成功"
+  }
+
+  return "失败"
+}
+
+function getCompactStatusLabel(status: AnalysisCompactRun["status"]) {
+  if (status === "running") {
+    return "运行中"
+  }
+  if (status === "done") {
+    return "成功"
+  }
+
+  return "失败"
+}
+
+function formatCompactAfterChapter(compact: AnalysisCompactRun) {
+  if (compact.afterChapterIndex > 0) {
+    return `第 ${compact.afterChapterIndex} 章后梳理`
+  }
+
+  return `已分析 ${compact.analyzedCount} 章后梳理`
 }
 
 function MetricItem({ label, value }: { label: string; value: string }) {

@@ -13,8 +13,10 @@ export type AiProvider = {
 export type SceneKey =
   | "chapterAnalyze"
   | "plotAnalyze"
+  | "timelineAnalyze"
   | "characterAnalyze"
-  | "settingStyleAnalyze"
+  | "settingAnalyze"
+  | "styleAnalyze"
   | "memoryCompact"
   | "continue"
 
@@ -62,8 +64,10 @@ const settingsFileName = "settings.json"
 export const sceneKeys: SceneKey[] = [
   "chapterAnalyze",
   "plotAnalyze",
+  "timelineAnalyze",
   "characterAnalyze",
-  "settingStyleAnalyze",
+  "settingAnalyze",
+  "styleAnalyze",
   "memoryCompact",
   "continue",
 ]
@@ -72,11 +76,15 @@ export const defaultPrompts: Record<SceneKey, string> = {
   chapterAnalyze:
     "逐章分析当前章节，只保留能长期影响续写的核心信息。基于当前记忆结构提取增量，不臆造未出现事实。输出 JSON，不要解释。",
   plotAnalyze:
-    "只分析剧情推进、大纲变化和时间线节点。保留长期影响续写的信息，忽略角色外貌、文风和设定细节。",
+    "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
+  timelineAnalyze:
+    "只分析时间线节点、事件顺序、阶段变化和因果承接。不要输出大纲、角色、风格或设定。",
   characterAnalyze:
     "只分析角色身份、别名、关系、动机、能力和状态变化。优先复用已有角色，不确定时在 notes 中说明。",
-  settingStyleAnalyze:
-    "只分析设定、文本风格、伏笔、金手指、世界观和续写约束。风格只能描述当前项目文本特征，不提任何现实作者。",
+  settingAnalyze:
+    "只分析伏笔、金手指、世界观和续写约束。保留会影响后续剧情的规则、能力、势力、限制和未解悬念。",
+  styleAnalyze:
+    "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
   memoryCompact:
     "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。不要新增章节事实，角色 id 尽量保持稳定。",
   continue:
@@ -175,8 +183,10 @@ function defaultSettings(): AppSettings {
     sceneProviderIds: {
       chapterAnalyze: "默认模型",
       plotAnalyze: "默认模型",
+      timelineAnalyze: "默认模型",
       characterAnalyze: "默认模型",
-      settingStyleAnalyze: "默认模型",
+      settingAnalyze: "默认模型",
+      styleAnalyze: "默认模型",
       memoryCompact: "默认模型",
       continue: "默认模型",
     },
@@ -253,10 +263,18 @@ function normalizeSceneProviderIds(
   sceneProviderIds: Partial<Record<SceneKey, string>> | undefined,
   fallbackId: string
 ) {
+  const legacySceneProviderIds = sceneProviderIds as
+    Partial<Record<SceneKey | "settingStyleAnalyze", string>> | undefined
+
   return sceneKeys.reduce(
     (result, scene) => ({
       ...result,
-      [scene]: sceneProviderIds?.[scene] || fallbackId,
+      [scene]:
+        sceneProviderIds?.[scene] ||
+        (scene === "settingAnalyze" || scene === "styleAnalyze"
+          ? legacySceneProviderIds?.settingStyleAnalyze
+          : undefined) ||
+        fallbackId,
     }),
     {} as Record<SceneKey, string>
   )
@@ -266,10 +284,19 @@ function normalizePrompts(
   prompts: Partial<Record<SceneKey, string>> | undefined,
   fallback: Record<SceneKey, string>
 ) {
+  const legacyPrompts = prompts as
+    Partial<Record<SceneKey | "settingStyleAnalyze", string>> | undefined
+
   return sceneKeys.reduce(
     (result, scene) => ({
       ...result,
-      [scene]: prompts?.[scene] || fallback[scene] || defaultPrompts[scene],
+      [scene]:
+        prompts?.[scene] ||
+        (scene === "settingAnalyze" || scene === "styleAnalyze"
+          ? legacyPrompts?.settingStyleAnalyze
+          : undefined) ||
+        fallback[scene] ||
+        defaultPrompts[scene],
     }),
     {} as Record<SceneKey, string>
   )
