@@ -171,8 +171,17 @@ type AnalysisActivity = {
   chapterStartedAt: number
   inputTokens: number
   outputTokens: number
+  runStats: AnalysisRunStats
   lastHighlights: string[]
   logName: string
+}
+
+type AnalysisRunStats = {
+  count: number
+  totalTokens: number
+  totalMs: number
+  maxTokens: number
+  maxMs: number
 }
 
 type AnalysisError = {
@@ -293,6 +302,7 @@ export function NovelWorkbench() {
     chapterStartedAt: 0,
     inputTokens: 0,
     outputTokens: 0,
+    runStats: createEmptyRunStats(),
     lastHighlights: [],
     logName: "",
   })
@@ -762,6 +772,7 @@ export function NovelWorkbench() {
       chapterStartedAt: Date.now(),
       inputTokens: 0,
       outputTokens: 0,
+      runStats: createEmptyRunStats(),
       lastHighlights: [],
       logName: "",
     })
@@ -902,13 +913,15 @@ export function NovelWorkbench() {
         chapter,
       },
     }
+    const startedAt = Date.now()
+    const inputTokens = estimateTokens(requestPayload)
     setAnalysisActivity((activity) => ({
       ...activity,
       status: shouldStopAnalyzeRef.current ? "stopping" : "running",
       currentTitle: chapter.title,
       currentChapterIndex: chapter.index,
-      chapterStartedAt: Date.now(),
-      inputTokens: activity.inputTokens + estimateTokens(requestPayload),
+      chapterStartedAt: startedAt,
+      inputTokens: activity.inputTokens + inputTokens,
       logName: `${chapter.id}.json`,
     }))
 
@@ -930,9 +943,15 @@ export function NovelWorkbench() {
       throw new Error(`${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`)
     }
 
+    const outputTokens = estimateTokens(data)
     setAnalysisActivity((activity) => ({
       ...activity,
-      outputTokens: activity.outputTokens + estimateTokens(data),
+      outputTokens: activity.outputTokens + outputTokens,
+      runStats: addRunStat(
+        activity.runStats,
+        inputTokens + outputTokens,
+        Date.now() - startedAt
+      ),
       lastHighlights: collectMemoryHighlights(data.memory),
       logName: `${chapter.id}.json`,
     }))
@@ -981,6 +1000,7 @@ export function NovelWorkbench() {
       chapterStartedAt: Date.now(),
       inputTokens: 0,
       outputTokens: 0,
+      runStats: createEmptyRunStats(),
       lastHighlights: [],
       logName: "",
     })
@@ -1076,9 +1096,12 @@ export function NovelWorkbench() {
           },
         },
       }
+      const startedAt = Date.now()
+      const inputTokens = estimateTokens(requestPayload)
+      let outputTokens = 0
       setAnalysisActivity((activity) => ({
         ...activity,
-        inputTokens: activity.inputTokens + estimateTokens(requestPayload),
+        inputTokens: activity.inputTokens + inputTokens,
       }))
 
       const response = await fetch("/api/ai", {
@@ -1127,10 +1150,11 @@ export function NovelWorkbench() {
           if (event.type === "delta" && event.content) {
             hasDelta = true
             content = `${content}${event.content}`
+            const deltaTokens = estimateTokens(event.content)
+            outputTokens += deltaTokens
             setAnalysisActivity((activity) => ({
               ...activity,
-              outputTokens:
-                activity.outputTokens + estimateTokens(event.content),
+              outputTokens: activity.outputTokens + deltaTokens,
             }))
             syncWritingProject(
               updateChapterContent(writingProject, writingChapter.id, {
@@ -1142,10 +1166,11 @@ export function NovelWorkbench() {
             title = event.draft.title || title
             content = event.draft.content || content
             if (!hasDelta) {
+              const doneTokens = estimateTokens(event.draft?.content)
+              outputTokens += doneTokens
               setAnalysisActivity((activity) => ({
                 ...activity,
-                outputTokens:
-                  activity.outputTokens + estimateTokens(event.draft?.content),
+                outputTokens: activity.outputTokens + doneTokens,
               }))
             }
             syncWritingProject(
@@ -1157,6 +1182,15 @@ export function NovelWorkbench() {
           }
         }
       }
+
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        runStats: addRunStat(
+          activity.runStats,
+          inputTokens + outputTokens,
+          Date.now() - startedAt
+        ),
+      }))
 
       return {
         project: writingProject,
@@ -1863,6 +1897,30 @@ function estimateTokens(value: unknown) {
   return Math.max(0, Math.ceil((text?.length ?? 0) / 1.8))
 }
 
+function createEmptyRunStats(): AnalysisRunStats {
+  return {
+    count: 0,
+    totalTokens: 0,
+    totalMs: 0,
+    maxTokens: 0,
+    maxMs: 0,
+  }
+}
+
+function addRunStat(
+  stats: AnalysisRunStats,
+  tokens: number,
+  elapsedMs: number
+): AnalysisRunStats {
+  return {
+    count: stats.count + 1,
+    totalTokens: stats.totalTokens + tokens,
+    totalMs: stats.totalMs + elapsedMs,
+    maxTokens: Math.max(stats.maxTokens, tokens),
+    maxMs: Math.max(stats.maxMs, elapsedMs),
+  }
+}
+
 function getChapterLabel(chapter: NovelProject["chapters"][number]) {
   return (
     chapter.title.match(
@@ -1923,7 +1981,11 @@ function formatElapsed(startedAt: number, now: number) {
     return "--"
   }
 
-  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000))
+  return formatDuration(now - startedAt)
+}
+
+function formatDuration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(seconds / 60)
   const rest = seconds % 60
   return `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
@@ -2720,6 +2782,12 @@ function AiRunPanel({
     error?.nextRetryAt && error.nextRetryAt > now
       ? Math.ceil((error.nextRetryAt - now) / 1000)
       : 0
+  const averageTokens = activity.runStats.count
+    ? Math.round(activity.runStats.totalTokens / activity.runStats.count)
+    : 0
+  const averageMs = activity.runStats.count
+    ? Math.round(activity.runStats.totalMs / activity.runStats.count)
+    : 0
 
   useEffect(() => {
     if (!active) {
@@ -2787,6 +2855,30 @@ function AiRunPanel({
             <MetricItem
               label="累计耗时"
               value={formatElapsed(activity.startedAt, now)}
+            />
+            <MetricItem
+              label="平均 token"
+              value={averageTokens ? averageTokens.toLocaleString() : "--"}
+            />
+            <MetricItem
+              label="平均耗时"
+              value={averageMs ? formatDuration(averageMs) : "--"}
+            />
+            <MetricItem
+              label="最高 token"
+              value={
+                activity.runStats.maxTokens
+                  ? activity.runStats.maxTokens.toLocaleString()
+                  : "--"
+              }
+            />
+            <MetricItem
+              label="最高耗时"
+              value={
+                activity.runStats.maxMs
+                  ? formatDuration(activity.runStats.maxMs)
+                  : "--"
+              }
             />
           </div>
 

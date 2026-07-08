@@ -94,6 +94,7 @@ const continueResponseSchema = z.object({
 })
 
 type ProjectPayload = z.infer<typeof projectPayloadSchema>
+type PromptCharacter = z.infer<typeof characterSchema>
 type AiResponse =
   | z.infer<typeof chapterAnalyzeResponseSchema>
   | z.infer<typeof continueResponseSchema>
@@ -608,15 +609,19 @@ function buildContinuationContext(project: ProjectPayload | undefined) {
 
 function getFocusedCharacters(
   project: ProjectPayload | undefined,
-  characters: CharacterProfile[]
+  characters: PromptCharacter[]
 ) {
   const ids = project?.focusCharacterIds ?? []
   if (ids.length === 0 || characters.length === 0) {
     return []
   }
 
-  const map = new Map(characters.map((character) => [character.id, character]))
-  return ids.map((id) => map.get(id)).filter(Boolean) as CharacterProfile[]
+  const map = new Map(
+    characters
+      .filter((character) => character.id)
+      .map((character) => [character.id, character])
+  )
+  return ids.map((id) => map.get(id)).filter(Boolean) as PromptCharacter[]
 }
 
 function getFocusCharacterPrompt(project: ProjectPayload | undefined) {
