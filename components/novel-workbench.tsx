@@ -25,6 +25,7 @@ import {
   PanelRightOpenIcon,
   PauseIcon,
   PlusIcon,
+  RefreshCwIcon,
   SettingsIcon,
   SparklesIcon,
   SquareSplitVerticalIcon,
@@ -62,6 +63,7 @@ import type {
   AiProvider,
   AppSettings,
   SceneKey,
+  WebDAVSyncState,
   WorkspaceSettings,
   WorkspaceUiSettings,
 } from "@/lib/app-settings"
@@ -111,6 +113,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Toggle } from "@/components/ui/toggle"
+import { WebDAVSettings } from "@/components/webdav-settings"
 
 type ProjectSummary = {
   id: string
@@ -159,7 +162,7 @@ type MainTab =
   | "worldbuilding"
   | "constraints"
   | "settings"
-type SettingsTab = "models" | "scenes" | "prompts" | "analyze" | "writing"
+type SettingsTab = "models" | "scenes" | "prompts" | "analyze" | "writing" | "webdav"
 type PanelLayout = {
   chapters: number
   editor: number
@@ -372,6 +375,7 @@ const defaultSettings: AppSettings = {
       apiKey: "",
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-4o-mini",
+      enabled: true,
     },
   ],
   sceneProviderIds: {
@@ -408,6 +412,16 @@ const defaultSettings: AppSettings = {
   analyzeChapterBatchCount: 1,
   memoryCompactChapterInterval: 5,
   analyzeRetryDelaySeconds: 10,
+  webdav: {
+    url: "",
+    username: "",
+    password: "",
+  },
+  webdavSync: {
+    lastSyncTime: 0,
+    lastSyncStatus: "idle",
+    lastSyncMessage: "",
+  },
 }
 
 const defaultWorkspaceSettings: WorkspaceSettings = {
@@ -509,6 +523,55 @@ export function NovelWorkbench() {
   const saveSettingsLater = useDebouncedCallback((next: AppSettings) => {
     void saveSettings(next, false)
   }, 800)
+
+  async function triggerWebDAVSync() {
+    if (!settings.webdav.url || !settings.webdav.username || !settings.webdav.password) {
+      return
+    }
+
+    setSettings((prev) => ({
+      ...prev,
+      webdavSync: {
+        ...prev.webdavSync,
+        lastSyncStatus: "syncing",
+        lastSyncMessage: "正在同步...",
+      },
+    }))
+
+    try {
+      const res = await fetch("/api/webdav-sync", { method: "POST" })
+      const data = await res.json()
+
+      if (data.success) {
+        setSettings((prev) => ({
+          ...prev,
+          webdavSync: {
+            lastSyncTime: data.timestamp,
+            lastSyncStatus: "success",
+            lastSyncMessage: data.message,
+          },
+        }))
+      } else {
+        setSettings((prev) => ({
+          ...prev,
+          webdavSync: {
+            ...prev.webdavSync,
+            lastSyncStatus: "error",
+            lastSyncMessage: data.message,
+          },
+        }))
+      }
+    } catch {
+      setSettings((prev) => ({
+        ...prev,
+        webdavSync: {
+          ...prev.webdavSync,
+          lastSyncStatus: "error",
+          lastSyncMessage: "同步请求失败",
+        },
+      }))
+    }
+  }
   const saveWorkspaceSettingsLater = useDebouncedCallback(
     (next: WorkspaceSettings) => {
       void saveWorkspaceSettings(next, false)
@@ -1029,6 +1092,7 @@ export function NovelWorkbench() {
         toast.success(
           hasSkippedChapter ? "逐章搜刮完成，部分章节已跳过" : "逐章搜刮完成"
         )
+        void triggerWebDAVSync()
       }
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
@@ -1845,6 +1909,7 @@ export function NovelWorkbench() {
 
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.success(`已续写 ${total} 章`)
+      void triggerWebDAVSync()
     } catch {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.warning("AI 续写中断，已保存完成的章节")
@@ -2460,6 +2525,7 @@ export function NovelWorkbench() {
                 onAnalyzeChapter={(chapterIds) =>
                   void analyzeChapters(chapterIds)
                 }
+                syncState={settings.webdavSync}
               />
             ) : null}
             {mainTab === "characters" ? (
@@ -2784,6 +2850,7 @@ function getAnalyzeAttemptProviderLabel(
           apiKey: "",
           baseUrl: "",
           model: "",
+          enabled: true,
         }
       ) || providerOverrideId
     )
@@ -3486,6 +3553,7 @@ function AiPanel({
   onRetryAgent,
   onSettingsChange,
   onAnalyzeChapter,
+  syncState,
 }: {
   project: NovelProject
   settings: WorkspaceSettings
@@ -3507,6 +3575,7 @@ function AiPanel({
   onRetryAgent: (agentId: string, providerId?: string) => void
   onSettingsChange: (settings: WorkspaceSettings) => void
   onAnalyzeChapter: (chapterIds: string[]) => void
+  syncState?: WebDAVSyncState
 }) {
   const [showWritingSettings, setShowWritingSettings] = useState(false)
   const [showAnalyzeSettings, setShowAnalyzeSettings] = useState(false)
@@ -4013,6 +4082,7 @@ function AiPanel({
               providers={providers}
               sceneProviderIds={sceneProviderIds}
               onRetryAgent={onRetryAgent}
+              syncState={syncState}
             />
           </div>
         </ScrollArea>
@@ -4035,6 +4105,7 @@ function AiRunPanel({
   providers,
   sceneProviderIds,
   onRetryAgent,
+  syncState,
 }: {
   project: NovelProject
   isAnalyzing: boolean
@@ -4049,6 +4120,7 @@ function AiRunPanel({
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
+  syncState?: WebDAVSyncState
 }) {
   const [now, setNow] = useState(Date.now())
   const active =
@@ -4195,6 +4267,7 @@ function AiRunPanel({
             providers={providers}
             sceneProviderIds={sceneProviderIds}
             onRetryAgent={onRetryAgent}
+            syncState={syncState}
           />
 
           <AnalysisErrorPanel
@@ -4811,12 +4884,14 @@ function AgentProgressList({
   providers,
   sceneProviderIds,
   onRetryAgent,
+  syncState,
 }: {
   agents: AnalysisAgentStatus[]
   now: number
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
+  syncState?: WebDAVSyncState
 }) {
   const [openResultAgentId, setOpenResultAgentId] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -4921,6 +4996,43 @@ function AgentProgressList({
           </div>
         )
       })}
+      {syncState && syncState.lastSyncStatus !== "idle" ? (
+        <div
+          className={cn(
+            "overflow-visible rounded-md border bg-background",
+            syncState.lastSyncStatus === "syncing" ? "border-primary/40" : ""
+          )}
+        >
+          <div className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-medium">WebDAV 同步</div>
+              <div className="truncate text-xs text-muted-foreground">
+                {syncState.lastSyncMessage || "正在同步..."}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Badge
+                variant={
+                  syncState.lastSyncStatus === "error"
+                    ? "destructive"
+                    : "secondary"
+                }
+              >
+                {syncState.lastSyncStatus === "syncing"
+                  ? "同步中"
+                  : syncState.lastSyncStatus === "success"
+                    ? "已同步"
+                    : "失败"}
+              </Badge>
+            </div>
+          </div>
+          {syncState.lastSyncStatus === "syncing" ? (
+            <div className="h-1 overflow-hidden bg-muted">
+              <div className="h-full w-1/2 bg-primary motion-safe:animate-pulse" />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -5869,6 +5981,7 @@ function SettingsPanel({
           apiKey: "",
           baseUrl: "https://api.openai.com/v1",
           model: "gpt-4o-mini",
+          enabled: true,
         },
       ],
     })
@@ -5890,6 +6003,7 @@ function SettingsPanel({
           apiKey: "",
           baseUrl: "http://127.0.0.1:11434/v1",
           model: "qwen2.5:7b",
+          enabled: true,
         },
       ],
     })
@@ -5955,6 +6069,10 @@ function SettingsPanel({
               <SparklesIcon data-icon="inline-start" />
               续写
             </TabsTrigger>
+            <TabsTrigger value="webdav" className="h-10 justify-start">
+              <RefreshCwIcon data-icon="inline-start" />
+              WebDAV
+            </TabsTrigger>
           </TabsList>
           <div className="mt-auto border-t p-2">
             <Button className="w-full" disabled={isSaving} onClick={onSave}>
@@ -5995,34 +6113,51 @@ function SettingsPanel({
                   {settings.providers.map((item) => {
                     const active = item.id === provider?.id
                     return (
-                      <Button
+                      <div
                         key={item.id}
-                        variant={active ? "secondary" : "outline"}
-                        className="h-auto items-start justify-start p-4 whitespace-normal"
-                        onClick={() => setEditingProviderId(item.id)}
+                        className={cn(
+                          "flex items-center gap-2 rounded-md border p-4",
+                          active ? "bg-secondary" : "bg-background"
+                        )}
                       >
-                        <span className="flex min-w-0 flex-1 items-start gap-3">
-                          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted text-sm font-medium">
-                            {item.name.trim().slice(0, 1) || "模"}
-                          </span>
-                          <span className="flex min-w-0 flex-col items-start gap-1">
-                            <span className="text-left text-sm leading-5 font-medium break-all whitespace-normal">
-                              {item.name || "未命名模型"}
+                        <Button
+                          variant="ghost"
+                          className="h-auto flex-1 items-start justify-start p-0 whitespace-normal"
+                          onClick={() => setEditingProviderId(item.id)}
+                        >
+                          <span className="flex min-w-0 flex-1 items-start gap-3">
+                            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted text-sm font-medium">
+                              {item.name.trim().slice(0, 1) || "模"}
                             </span>
-                            <span className="text-left text-xs leading-5 break-all whitespace-normal text-muted-foreground">
-                              {item.baseUrl || "未配置 Base URL"}
+                            <span className="flex min-w-0 flex-col items-start gap-1">
+                              <span className="text-left text-sm leading-5 font-medium break-all whitespace-normal">
+                                {item.name || "未命名模型"}
+                              </span>
+                              <span className="text-left text-xs leading-5 break-all whitespace-normal text-muted-foreground">
+                                {item.baseUrl || "未配置 Base URL"}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                        <span className="flex max-w-56 shrink-0 items-start gap-2">
-                          <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium break-all whitespace-normal text-foreground">
-                            {item.model}
+                          <span className="flex max-w-56 shrink-0 items-start gap-2">
+                            <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium break-all whitespace-normal text-foreground">
+                              {item.model}
+                            </span>
+                            {active ? (
+                              <CheckCircle2Icon data-icon="inline-end" />
+                            ) : null}
                           </span>
-                          {active ? (
-                            <CheckCircle2Icon data-icon="inline-end" />
-                          ) : null}
-                        </span>
-                      </Button>
+                        </Button>
+                        <Button
+                          variant={item.enabled ? "default" : "outline"}
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            updateProvider(item.id, { enabled: !item.enabled })
+                          }}
+                        >
+                          {item.enabled ? "启用" : "禁用"}
+                        </Button>
+                      </div>
                     )
                   })}
                 </div>
@@ -6113,7 +6248,7 @@ function SettingsPanel({
                       </FieldGroup>
                     ) : null}
                   </CardContent>
-                  <CardFooter>
+                  <CardFooter className="flex gap-2">
                     <Button
                       variant="destructive"
                       disabled={!provider || settings.providers.length <= 1}
@@ -6121,6 +6256,23 @@ function SettingsPanel({
                     >
                       <Trash2Icon data-icon="inline-start" />
                       删除模型
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={!provider}
+                      onClick={() => {
+                        if (!provider) return
+                        onChange({
+                          ...settings,
+                          sceneProviderIds: Object.fromEntries(
+                            sceneOptions.map((scene) => [scene.key, provider.id])
+                          ) as Record<SceneKey, string>,
+                        })
+                        toast.success(`已将 ${provider.name} 应用到全部场景`)
+                      }}
+                    >
+                      <CheckCircle2Icon data-icon="inline-start" />
+                      应用到全部场景
                     </Button>
                   </CardFooter>
                 </Card>
@@ -6326,6 +6478,12 @@ function SettingsPanel({
                 </CardContent>
               </Card>
             </div>
+          </ScrollArea>
+        </TabsContent>
+
+        <TabsContent value="webdav" className="min-w-0">
+          <ScrollArea className="h-full">
+            <WebDAVSettings settings={settings} onChange={onChange} />
           </ScrollArea>
         </TabsContent>
       </Tabs>

@@ -8,6 +8,7 @@ export type AiProvider = {
   apiKey: string
   baseUrl: string
   model: string
+  enabled: boolean
 }
 
 export type SceneKey =
@@ -20,6 +21,18 @@ export type SceneKey =
   | "memoryCompact"
   | "continue"
 
+export type WebDAVConfig = {
+  url: string
+  username: string
+  password: string
+}
+
+export type WebDAVSyncState = {
+  lastSyncTime: number
+  lastSyncStatus: "idle" | "syncing" | "success" | "error"
+  lastSyncMessage: string
+}
+
 export type AppSettings = {
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
@@ -30,6 +43,8 @@ export type AppSettings = {
   analyzeChapterBatchCount: number
   memoryCompactChapterInterval: number
   analyzeRetryDelaySeconds: number
+  webdav: WebDAVConfig
+  webdavSync: WebDAVSyncState
 }
 
 export type WorkspaceSettings = {
@@ -130,6 +145,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
           apiKey: provider.apiKey || "",
           baseUrl: provider.baseUrl || "https://api.openai.com/v1",
           model: provider.model || "gpt-4o-mini",
+          enabled: provider.enabled ?? true,
         }))
       : fallback.providers
   const firstId = providers[0]?.id ?? fallback.providers[0].id
@@ -166,6 +182,16 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       settings.analyzeRetryDelaySeconds && settings.analyzeRetryDelaySeconds > 0
         ? settings.analyzeRetryDelaySeconds
         : fallback.analyzeRetryDelaySeconds,
+    webdav: {
+      url: settings.webdav?.url ?? fallback.webdav.url,
+      username: settings.webdav?.username ?? fallback.webdav.username,
+      password: settings.webdav?.password ?? fallback.webdav.password,
+    },
+    webdavSync: {
+      lastSyncTime: settings.webdavSync?.lastSyncTime ?? fallback.webdavSync.lastSyncTime,
+      lastSyncStatus: settings.webdavSync?.lastSyncStatus ?? fallback.webdavSync.lastSyncStatus,
+      lastSyncMessage: settings.webdavSync?.lastSyncMessage ?? fallback.webdavSync.lastSyncMessage,
+    },
   }
 }
 
@@ -178,6 +204,7 @@ function defaultSettings(): AppSettings {
         apiKey: process.env.OPENAI_API_KEY ?? process.env.AI_API_KEY ?? "",
         baseUrl: process.env.AI_BASE_URL ?? "https://api.openai.com/v1",
         model: process.env.AI_MODEL ?? "gpt-4o-mini",
+        enabled: true,
       },
     ],
     sceneProviderIds: {
@@ -197,6 +224,16 @@ function defaultSettings(): AppSettings {
     analyzeChapterBatchCount: 1,
     memoryCompactChapterInterval: 5,
     analyzeRetryDelaySeconds: 10,
+    webdav: {
+      url: "",
+      username: "",
+      password: "",
+    },
+    webdavSync: {
+      lastSyncTime: 0,
+      lastSyncStatus: "idle",
+      lastSyncMessage: "",
+    },
   }
 }
 

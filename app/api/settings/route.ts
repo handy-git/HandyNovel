@@ -9,6 +9,7 @@ const providerSchema = z.object({
   apiKey: z.string(),
   baseUrl: z.string(),
   model: z.string(),
+  enabled: z.boolean().optional().default(true),
 })
 
 const settingsSchema = z.object({

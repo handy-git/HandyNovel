@@ -53,6 +53,14 @@ async function copyAppRouteRuntimes() {
   const files = await fs.readdir(nextServerRuntimeSource)
   await fs.ensureDir(nextServerRuntimeTarget)
 
+  // Check if source and target are the same path (e.g. due to symlinks)
+  const sourceResolved = await fs.realpath(nextServerRuntimeSource)
+  const targetResolved = await fs.realpath(nextServerRuntimeTarget)
+  if (sourceResolved === targetResolved) {
+    console.log("Skipping app-route runtime copy (source and target are the same)")
+    return
+  }
+
   await Promise.all(
     files
       .filter((file) => /^app-route.*\.runtime\.prod\.js$/.test(file))
