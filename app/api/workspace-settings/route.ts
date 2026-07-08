@@ -12,11 +12,22 @@ const workspaceSettingsSchema = z.object({
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
+  analyzeChapterBatchCount: z.number().optional(),
   focusCharacterIds: z.array(z.string()).optional(),
   upload: z.object({
     url: z.string(),
     apiKey: z.string(),
   }),
+  ui: z
+    .object({
+      panelVisibility: z.object({
+        chapters: z.boolean(),
+        editor: z.boolean(),
+        memory: z.boolean(),
+      }),
+      mainNavExpanded: z.boolean(),
+    })
+    .optional(),
 })
 
 export async function GET() {

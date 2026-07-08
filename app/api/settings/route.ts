@@ -18,6 +18,7 @@ const settingsSchema = z.object({
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
+  analyzeChapterBatchCount: z.number().optional(),
 })
 
 export async function GET() {

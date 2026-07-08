@@ -25,6 +25,7 @@ export type AppSettings = {
   recentChapterCount: number
   targetWords: number
   continueChapterCount: number
+  analyzeChapterBatchCount: number
 }
 
 export type WorkspaceSettings = {
@@ -32,8 +33,19 @@ export type WorkspaceSettings = {
   recentChapterCount: number
   targetWords: number
   continueChapterCount: number
+  analyzeChapterBatchCount: number
   focusCharacterIds: string[]
   upload: UploadSettings
+  ui: WorkspaceUiSettings
+}
+
+export type WorkspaceUiSettings = {
+  panelVisibility: {
+    chapters: boolean
+    editor: boolean
+    memory: boolean
+  }
+  mainNavExpanded: boolean
 }
 
 export type UploadSettings = {
@@ -129,6 +141,10 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       settings.continueChapterCount && settings.continueChapterCount > 0
         ? settings.continueChapterCount
         : fallback.continueChapterCount,
+    analyzeChapterBatchCount:
+      settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
+        ? settings.analyzeChapterBatchCount
+        : fallback.analyzeChapterBatchCount,
   }
 }
 
@@ -155,6 +171,7 @@ function defaultSettings(): AppSettings {
     recentChapterCount: 3,
     targetWords: 3000,
     continueChapterCount: 1,
+    analyzeChapterBatchCount: 1,
   }
 }
 
@@ -176,11 +193,35 @@ export function normalizeWorkspaceSettings(
       settings.continueChapterCount && settings.continueChapterCount > 0
         ? settings.continueChapterCount
         : fallback.continueChapterCount,
+    analyzeChapterBatchCount:
+      settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
+        ? settings.analyzeChapterBatchCount
+        : fallback.analyzeChapterBatchCount,
     focusCharacterIds: settings.focusCharacterIds ?? [],
     upload: {
       url: settings.upload?.url || "",
       apiKey: settings.upload?.apiKey || "",
     },
+    ui: normalizeWorkspaceUi(settings.ui),
+  }
+}
+
+function normalizeWorkspaceUi(
+  ui: Partial<WorkspaceUiSettings> | undefined
+): WorkspaceUiSettings {
+  const panelVisibility = ui?.panelVisibility
+  const chapters = panelVisibility?.chapters ?? true
+  const editor = panelVisibility?.editor ?? true
+  const memory = panelVisibility?.memory ?? true
+  const hasVisiblePanel = chapters || editor || memory
+
+  return {
+    panelVisibility: {
+      chapters: hasVisiblePanel ? chapters : true,
+      editor: hasVisiblePanel ? editor : true,
+      memory: hasVisiblePanel ? memory : true,
+    },
+    mainNavExpanded: ui?.mainNavExpanded ?? true,
   }
 }
 

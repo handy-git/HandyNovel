@@ -63,6 +63,7 @@ import type {
   AppSettings,
   SceneKey,
   WorkspaceSettings,
+  WorkspaceUiSettings,
 } from "@/lib/app-settings"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -158,7 +159,7 @@ type MainTab =
   | "worldbuilding"
   | "constraints"
   | "settings"
-type SettingsTab = "models" | "scenes" | "prompts" | "writing"
+type SettingsTab = "models" | "scenes" | "prompts" | "analyze" | "writing"
 type PanelLayout = {
   chapters: number
   editor: number
@@ -242,8 +243,6 @@ const defaultPanelLayout: PanelLayout = {
 }
 
 const panelLayoutStorageKey = "handy-novel-panel-layout"
-const panelVisibilityStorageKey = "handy-novel-panel-visibility"
-const mainNavExpandedStorageKey = "handy-novel-main-nav-expanded"
 const analyzeRetryDelayMs = 60_000
 const maxAnalyzeRetries = 3
 
@@ -344,6 +343,7 @@ const defaultSettings: AppSettings = {
   recentChapterCount: 3,
   targetWords: 3000,
   continueChapterCount: 1,
+  analyzeChapterBatchCount: 1,
 }
 
 const defaultWorkspaceSettings: WorkspaceSettings = {
@@ -351,10 +351,15 @@ const defaultWorkspaceSettings: WorkspaceSettings = {
   recentChapterCount: defaultSettings.recentChapterCount,
   targetWords: defaultSettings.targetWords,
   continueChapterCount: defaultSettings.continueChapterCount,
+  analyzeChapterBatchCount: defaultSettings.analyzeChapterBatchCount,
   focusCharacterIds: [],
   upload: {
     url: "",
     apiKey: "",
+  },
+  ui: {
+    panelVisibility: defaultPanelVisibility,
+    mainNavExpanded: true,
   },
 }
 
@@ -470,19 +475,12 @@ export function NovelWorkbench() {
   }, [])
 
   useEffect(() => {
-    const savedVisibility = readPanelVisibility()
     const savedLayout = readSavedPanelLayout()
-    const savedMainNavExpanded = readMainNavExpanded()
     const nextLayout = savedLayout ?? defaultPanelLayout
-    const nextVisibility = savedVisibility ?? defaultPanelVisibility
 
     setPanelLayout(nextLayout)
-    setPanelVisibility(nextVisibility)
-    if (savedMainNavExpanded !== null) {
-      setIsMainNavExpanded(savedMainNavExpanded)
-    }
     window.requestAnimationFrame(() => {
-      applyPanelLayout(normalizePanelLayout(nextLayout, nextVisibility))
+      applyPanelLayout(normalizePanelLayout(nextLayout, defaultPanelVisibility))
     })
   }, [])
 
@@ -563,9 +561,22 @@ export function NovelWorkbench() {
     const response = await fetch("/api/workspace-settings")
     if (!response.ok) {
       setWorkspaceSettings(defaultWorkspaceSettings)
+      applyWorkspaceUi(defaultWorkspaceSettings.ui)
       return
     }
-    setWorkspaceSettings((await response.json()) as WorkspaceSettings)
+    const data = (await response.json()) as WorkspaceSettings
+    setWorkspaceSettings(data)
+    applyWorkspaceUi(data.ui)
+  }
+
+  function applyWorkspaceUi(ui: WorkspaceUiSettings) {
+    const nextVisibility = ui.panelVisibility
+
+    setPanelVisibility(nextVisibility)
+    setIsMainNavExpanded(ui.mainNavExpanded)
+    window.requestAnimationFrame(() => {
+      applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+    })
   }
 
   async function chooseWorkspace() {
@@ -835,17 +846,22 @@ export function NovelWorkbench() {
     }
   }
 
-  async function analyzeChapters(chapterId?: string) {
+  async function analyzeChapters(chapterIds?: string[]) {
     if (!project || isAnalyzing) {
       return
     }
 
     const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
-    const pending = chapterId
-      ? sourceChapters.filter((chapter) => chapter.id === chapterId)
-      : sourceChapters.filter(
-          (chapter) => !project.memory.analyzedChapterIds.includes(chapter.id)
-        )
+    const selectedIds = new Set(chapterIds ?? [])
+    const pending =
+      selectedIds.size > 0
+        ? sourceChapters.filter((chapter) => selectedIds.has(chapter.id))
+        : sourceChapters
+            .filter(
+              (chapter) =>
+                !project.memory.analyzedChapterIds.includes(chapter.id)
+            )
+            .slice(0, workspaceSettings.analyzeChapterBatchCount)
     if (pending.length === 0) {
       toast("没有待搜刮章节")
       return
@@ -1747,7 +1763,10 @@ export function NovelWorkbench() {
   function toggleMainNav() {
     const nextExpanded = !isMainNavExpanded
     setIsMainNavExpanded(nextExpanded)
-    saveMainNavExpanded(nextExpanded)
+    updateWorkspaceUi({
+      ...workspaceSettings.ui,
+      mainNavExpanded: nextExpanded,
+    })
     if (!nextExpanded && !["ai", "characters"].includes(mainTab)) {
       setMainTab("ai")
     }
@@ -1761,6 +1780,13 @@ export function NovelWorkbench() {
   function updateWorkspaceSettings(next: WorkspaceSettings) {
     setWorkspaceSettings(next)
     saveWorkspaceSettingsLater(next)
+  }
+
+  function updateWorkspaceUi(ui: WorkspaceUiSettings) {
+    updateWorkspaceSettings({
+      ...workspaceSettings,
+      ui,
+    })
   }
 
   function updateAndQueueSave(patch: Partial<NovelProject>) {
@@ -1869,7 +1895,10 @@ export function NovelWorkbench() {
     }
 
     setPanelVisibility(nextVisibility)
-    savePanelVisibility(nextVisibility)
+    updateWorkspaceUi({
+      ...workspaceSettings.ui,
+      panelVisibility: nextVisibility,
+    })
     applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
   }
 
@@ -2113,8 +2142,8 @@ export function NovelWorkbench() {
                   void retryAgent(agentId, providerId)
                 }
                 onSettingsChange={updateWorkspaceSettings}
-                onAnalyzeChapter={(chapterId) =>
-                  void analyzeChapters(chapterId)
+                onAnalyzeChapter={(chapterIds) =>
+                  void analyzeChapters(chapterIds)
                 }
               />
             ) : null}
@@ -2323,74 +2352,11 @@ function readSavedPanelLayout(): PanelLayout | null {
   }
 }
 
-function readPanelVisibility(): PanelVisibility | null {
-  try {
-    const raw = window.localStorage.getItem(panelVisibilityStorageKey)
-    if (!raw) {
-      return null
-    }
-    const parsed = JSON.parse(raw) as Partial<PanelVisibility>
-    if (
-      typeof parsed.chapters !== "boolean" ||
-      typeof parsed.editor !== "boolean" ||
-      typeof parsed.memory !== "boolean"
-    ) {
-      return null
-    }
-    if (!parsed.chapters && !parsed.editor && !parsed.memory) {
-      return defaultPanelVisibility
-    }
-
-    return {
-      chapters: parsed.chapters,
-      editor: parsed.editor,
-      memory: parsed.memory,
-    }
-  } catch {
-    return null
-  }
-}
-
-function readMainNavExpanded() {
-  try {
-    const raw = window.localStorage.getItem(mainNavExpandedStorageKey)
-    if (raw === "true") {
-      return true
-    }
-    if (raw === "false") {
-      return false
-    }
-
-    return null
-  } catch {
-    return null
-  }
-}
-
 function savePanelLayout(layout: PanelLayout) {
   try {
     window.localStorage.setItem(panelLayoutStorageKey, JSON.stringify(layout))
   } catch {
     // 本地布局记忆失败不影响核心写作流程。
-  }
-}
-
-function savePanelVisibility(visibility: PanelVisibility) {
-  try {
-    window.localStorage.setItem(
-      panelVisibilityStorageKey,
-      JSON.stringify(visibility)
-    )
-  } catch {
-    // 本地布局记忆失败不影响核心写作流程。
-  }
-}
-
-function saveMainNavExpanded(expanded: boolean) {
-  try {
-    window.localStorage.setItem(mainNavExpandedStorageKey, String(expanded))
-  } catch {
-    // 本地导航记忆失败不影响核心写作流程。
   }
 }
 
@@ -3089,29 +3055,38 @@ function AiPanel({
   providers: AiProvider[]
   onRetryAgent: (agentId: string, providerId?: string) => void
   onSettingsChange: (settings: WorkspaceSettings) => void
-  onAnalyzeChapter: (chapterId: string) => void
+  onAnalyzeChapter: (chapterIds: string[]) => void
 }) {
   const [showWritingSettings, setShowWritingSettings] = useState(false)
+  const [showAnalyzeSettings, setShowAnalyzeSettings] = useState(false)
   const [showPromptSettings, setShowPromptSettings] = useState(false)
   const [showUploadSettings, setShowUploadSettings] = useState(false)
   const [showUploadKey, setShowUploadKey] = useState(false)
   const [showFocusCharacters, setShowFocusCharacters] = useState(false)
+  const [showAnalyzeChapterSelect, setShowAnalyzeChapterSelect] =
+    useState(false)
   const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
   const analyzedChapterIds = new Set(project.memory.analyzedChapterIds)
   const pendingChapters = sourceChapters.filter(
     (chapter) => !analyzedChapterIds.has(chapter.id)
   )
-  const [selectedChapterId, setSelectedChapterId] = useState(
-    pendingChapters[0]?.id ?? ""
+  const defaultAnalyzeChapterId =
+    pendingChapters[0]?.id ?? sourceChapters[0]?.id
+  const [analyzeChapterCount, setAnalyzeChapterCount] = useState(1)
+  const [selectedAnalyzeChapterIds, setSelectedAnalyzeChapterIds] = useState<
+    string[]
+  >(() =>
+    defaultAnalyzeChapterId
+      ? selectChapterRange(sourceChapters, defaultAnalyzeChapterId, 1)
+      : []
   )
-  const activeAnalyzeChapterId = pendingChapters.some(
-    (chapter) => chapter.id === selectedChapterId
+  const selectedSourceChapterIds = selectedAnalyzeChapterIds.filter((id) =>
+    sourceChapters.some((chapter) => chapter.id === id)
   )
-    ? selectedChapterId
-    : pendingChapters[0]?.id || ""
   const effectiveTargetWords = settings.targetWords
   const effectiveRecentChapterCount = settings.recentChapterCount
   const effectiveContinueChapterCount = settings.continueChapterCount
+  const effectiveAnalyzeBatchCount = settings.analyzeChapterBatchCount
   const availableFocusCharacters = project.memory.characters.filter(
     (character) => !character.disabled
   )
@@ -3121,6 +3096,59 @@ function AiPanel({
   const focusCharacterIds = (settings.focusCharacterIds ?? []).filter((id) =>
     availableFocusCharacterIds.has(id)
   )
+
+  useEffect(() => {
+    setSelectedAnalyzeChapterIds(
+      defaultAnalyzeChapterId
+        ? selectChapterRange(
+            sourceChapters,
+            defaultAnalyzeChapterId,
+            analyzeChapterCount
+          )
+        : []
+    )
+  }, [defaultAnalyzeChapterId, project.id])
+
+  function updateAnalyzeChapterCount(value: number) {
+    const anchorId = selectedSourceChapterIds[0] ?? defaultAnalyzeChapterId
+    const anchorIndex = sourceChapters.findIndex(
+      (chapter) => chapter.id === anchorId
+    )
+    const maxCount =
+      anchorIndex >= 0
+        ? sourceChapters.length - anchorIndex
+        : sourceChapters.length
+    const nextCount = Math.max(1, Math.min(value || 1, Math.max(1, maxCount)))
+
+    setAnalyzeChapterCount(nextCount)
+    setSelectedAnalyzeChapterIds(
+      anchorId ? selectChapterRange(sourceChapters, anchorId, nextCount) : []
+    )
+  }
+
+  function pickAnalyzeChapter(chapterId: string) {
+    const anchorIndex = sourceChapters.findIndex(
+      (chapter) => chapter.id === chapterId
+    )
+    const maxCount =
+      anchorIndex >= 0
+        ? sourceChapters.length - anchorIndex
+        : analyzeChapterCount
+    const nextCount = Math.max(
+      1,
+      Math.min(analyzeChapterCount, Math.max(1, maxCount))
+    )
+
+    setAnalyzeChapterCount(nextCount)
+    setSelectedAnalyzeChapterIds(
+      selectChapterRange(sourceChapters, chapterId, nextCount)
+    )
+  }
+
+  function updateSelectedAnalyzeChapters(chapterIds: string[]) {
+    setSelectedAnalyzeChapterIds(chapterIds)
+    setAnalyzeChapterCount(chapterIds.length || 1)
+  }
 
   return (
     <aside className="flex h-full flex-col">
@@ -3194,39 +3222,54 @@ function AiPanel({
           />
         ) : null}
         <div className="flex gap-2">
-          <Select
-            value={activeAnalyzeChapterId}
-            onValueChange={(value) => value && setSelectedChapterId(value)}
-            disabled={isWriting || isAnalyzing || pendingChapters.length === 0}
-          >
-            <SelectTrigger className="min-w-0 flex-1">
-              <SelectValue placeholder="选择章节" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {pendingChapters.map((chapter) => (
-                  <SelectItem key={chapter.id} value={chapter.id}>
-                    {chapter.title}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <ChapterAnalyzeSelect
+            chapters={sourceChapters}
+            analyzedChapterIds={analyzedChapterIds}
+            selectedIds={selectedSourceChapterIds}
+            open={showAnalyzeChapterSelect}
+            disabled={isWriting || isAnalyzing || sourceChapters.length === 0}
+            onOpenChange={setShowAnalyzeChapterSelect}
+            onChange={updateSelectedAnalyzeChapters}
+            onPickChapter={pickAnalyzeChapter}
+          />
+          <Input
+            aria-label="搜刮章节数"
+            className="w-20"
+            type="number"
+            min={1}
+            max={Math.max(1, sourceChapters.length)}
+            value={analyzeChapterCount}
+            disabled={isWriting || isAnalyzing || sourceChapters.length === 0}
+            onChange={(event) =>
+              updateAnalyzeChapterCount(Number(event.target.value) || 1)
+            }
+          />
           <Button
             variant="outline"
             disabled={
               isWriting ||
               isAnalyzing ||
               isCompacting ||
-              !activeAnalyzeChapterId
+              selectedSourceChapterIds.length === 0
             }
-            onClick={() => onAnalyzeChapter(activeAnalyzeChapterId)}
+            onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
           >
             <BotIcon data-icon="inline-start" />
-            搜刮本章
+            搜刮 {selectedSourceChapterIds.length || analyzeChapterCount} 章
           </Button>
         </div>
         <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setShowAnalyzeSettings((current) => !current)}
+          >
+            {showAnalyzeSettings ? (
+              <ChevronDownIcon data-icon="inline-start" />
+            ) : (
+              <ChevronRightIcon data-icon="inline-start" />
+            )}
+            搜刮设置
+          </Button>
           <Button
             variant="outline"
             onClick={() => setShowWritingSettings((current) => !current)}
@@ -3265,6 +3308,38 @@ function AiPanel({
       <div className="min-h-0 flex-1 p-4">
         <ScrollArea className="h-full">
           <div className="flex flex-col gap-3">
+            {showAnalyzeSettings ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">AI 搜刮设置</CardTitle>
+                  <CardDescription>
+                    自动搜刮每次处理 {effectiveAnalyzeBatchCount} 章。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor="ai-project-analyze-count">
+                        每次自动搜刮章节数
+                      </FieldLabel>
+                      <Input
+                        id="ai-project-analyze-count"
+                        type="number"
+                        min={1}
+                        value={settings.analyzeChapterBatchCount}
+                        onChange={(event) =>
+                          onSettingsChange({
+                            ...settings,
+                            analyzeChapterBatchCount:
+                              Number(event.target.value) || 1,
+                          })
+                        }
+                      />
+                    </Field>
+                  </FieldGroup>
+                </CardContent>
+              </Card>
+            ) : null}
             {showWritingSettings ? (
               <Card>
                 <CardHeader>
@@ -3626,6 +3701,145 @@ function AiRunPanel({
       </CardContent>
     </Card>
   )
+}
+
+function ChapterAnalyzeSelect({
+  chapters,
+  analyzedChapterIds,
+  selectedIds,
+  open,
+  disabled,
+  onOpenChange,
+  onChange,
+  onPickChapter,
+}: {
+  chapters: NovelProject["chapters"]
+  analyzedChapterIds: Set<string>
+  selectedIds: string[]
+  open: boolean
+  disabled: boolean
+  onOpenChange: (open: boolean) => void
+  onChange: (chapterIds: string[]) => void
+  onPickChapter: (chapterId: string) => void
+}) {
+  const selectedSet = new Set(selectedIds)
+  const selectedChapters = chapters.filter((chapter) =>
+    selectedSet.has(chapter.id)
+  )
+  const pendingIds = chapters
+    .filter((chapter) => !analyzedChapterIds.has(chapter.id))
+    .map((chapter) => chapter.id)
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <Button
+        type="button"
+        variant="outline"
+        className="w-full justify-between"
+        disabled={disabled}
+        aria-expanded={open}
+        onClick={() => onOpenChange(!open)}
+      >
+        <span className="truncate">
+          {selectedChapters.length > 0
+            ? formatChapterPreview(selectedChapters)
+            : "选择章节"}
+        </span>
+        {open ? (
+          <ChevronDownIcon data-icon="inline-end" />
+        ) : (
+          <ChevronRightIcon data-icon="inline-end" />
+        )}
+      </Button>
+      {open ? (
+        <div className="absolute top-full left-0 z-50 mt-2 w-full rounded-lg border bg-popover p-2 text-popover-foreground shadow-lg">
+          <div className="mb-2 flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange(pendingIds)}
+            >
+              未搜刮
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange(chapters.map((chapter) => chapter.id))}
+            >
+              全选
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange([])}
+            >
+              清空
+            </Button>
+          </div>
+          <ScrollArea className="max-h-72">
+            <div className="flex flex-col gap-1">
+              {chapters.map((chapter) => {
+                const analyzed = analyzedChapterIds.has(chapter.id)
+                const selected = selectedSet.has(chapter.id)
+
+                return (
+                  <button
+                    key={chapter.id}
+                    type="button"
+                    className={cn(
+                      "flex items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                      analyzed ? "text-muted-foreground" : "text-foreground",
+                      selected ? "border-primary/40 bg-primary/10" : ""
+                    )}
+                    onClick={() => onPickChapter(chapter.id)}
+                  >
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                      {selected ? (
+                        <CheckCircle2Icon className="size-4 text-primary" />
+                      ) : null}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {chapter.index}. {chapter.title}
+                    </span>
+                    <Badge variant={analyzed ? "outline" : "secondary"}>
+                      {analyzed ? "已搜刮" : "未搜刮"}
+                    </Badge>
+                  </button>
+                )
+              })}
+            </div>
+          </ScrollArea>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function selectChapterRange(
+  chapters: NovelProject["chapters"],
+  anchorId: string,
+  count: number
+) {
+  const startIndex = chapters.findIndex((chapter) => chapter.id === anchorId)
+  if (startIndex < 0) {
+    return []
+  }
+
+  return chapters
+    .slice(startIndex, startIndex + Math.max(1, count))
+    .map((chapter) => chapter.id)
+}
+
+function formatChapterPreview(chapters: NovelProject["chapters"]) {
+  const preview = chapters
+    .slice(0, 3)
+    .map((chapter) => `${chapter.index}. ${chapter.title}`)
+    .join("、")
+
+  return chapters.length > 3 ? `${preview} ...` : preview
 }
 
 function AnalysisErrorPanel({
@@ -4706,6 +4920,10 @@ function SettingsPanel({
               <FileTextIcon data-icon="inline-start" />
               提示词
             </TabsTrigger>
+            <TabsTrigger value="analyze" className="h-10 justify-start">
+              <BotIcon data-icon="inline-start" />
+              AI 搜刮
+            </TabsTrigger>
             <TabsTrigger value="writing" className="h-10 justify-start">
               <SparklesIcon data-icon="inline-start" />
               续写
@@ -4941,6 +5159,41 @@ function SettingsPanel({
                       })
                     }
                   />
+                </CardContent>
+              </Card>
+            </div>
+          </ScrollArea>
+        </TabsContent>
+
+        <TabsContent value="analyze" className="min-w-0">
+          <ScrollArea className="h-full">
+            <div className="max-w-2xl p-5">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">AI 搜刮参数</CardTitle>
+                  <CardDescription>系统级默认搜刮参数。</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor="settings-analyze-count">
+                        每次自动搜刮章节数
+                      </FieldLabel>
+                      <Input
+                        id="settings-analyze-count"
+                        type="number"
+                        min={1}
+                        value={settings.analyzeChapterBatchCount}
+                        onChange={(event) =>
+                          onChange({
+                            ...settings,
+                            analyzeChapterBatchCount:
+                              Number(event.target.value) || 1,
+                          })
+                        }
+                      />
+                    </Field>
+                  </FieldGroup>
                 </CardContent>
               </Card>
             </div>
