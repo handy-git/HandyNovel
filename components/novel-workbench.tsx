@@ -7,6 +7,7 @@ import {
   ArrowLeftIcon,
   ArrowDownIcon,
   ArrowUpIcon,
+  BanIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CheckCircle2Icon,
@@ -32,7 +33,14 @@ import {
   UserIcon,
 } from "lucide-react"
 import Image from "next/image"
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react"
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type Ref,
+} from "react"
 import type { GroupImperativeHandle } from "react-resizable-panels"
 import { toast } from "sonner"
 import { useDebouncedCallback } from "use-debounce"
@@ -54,6 +62,7 @@ import type {
   AppSettings,
   WorkspaceSettings,
 } from "@/lib/app-settings"
+import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -98,6 +107,7 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { Toggle } from "@/components/ui/toggle"
 
 type ProjectSummary = {
   id: string
@@ -166,13 +176,26 @@ type AnalysisActivity = {
 }
 
 type AnalysisError = {
-  chapterTitle: string
+  chapterLabel: string
   message: string
   retryCount: number
   maxRetries: number
   nextRetryAt: number
   skipped: boolean
 }
+
+type CharacterTextKey =
+  | "name"
+  | "role"
+  | "summary"
+  | "appearance"
+  | "personality"
+  | "motivation"
+  | "status"
+  | "firstSeen"
+  | "lastSeen"
+
+type CharacterListKey = "aliases" | "relationships" | "abilities" | "notes"
 
 const defaultPanelLayout: PanelLayout = {
   chapters: 20,
@@ -234,6 +257,7 @@ const defaultWorkspaceSettings: WorkspaceSettings = {
   recentChapterCount: defaultSettings.recentChapterCount,
   targetWords: defaultSettings.targetWords,
   continueChapterCount: defaultSettings.continueChapterCount,
+  focusCharacterIds: [],
   upload: {
     url: "",
     apiKey: "",
@@ -802,34 +826,38 @@ export function NovelWorkbench() {
         setAnalysisProgress({ done: index, total })
         return await analyzeChapterAndSave(current, chapter)
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "本章搜刮失败，结果未保存"
+        const chapterLabel = getChapterLabel(chapter)
+        const message = cleanChapterError(
+          error instanceof Error ? error.message : "本章搜刮失败，结果未保存",
+          chapter,
+          chapterLabel
+        )
         if (retryCount >= maxAnalyzeRetries) {
           setAnalysisError({
-            chapterTitle: chapter.title,
+            chapterLabel,
             message,
             retryCount,
             maxRetries: maxAnalyzeRetries,
             nextRetryAt: 0,
             skipped: true,
           })
-          toast.error(`${chapter.title} 搜刮失败 3 次，已跳过`)
+          toast.error(`${chapterLabel} 搜刮失败 3 次，已跳过`)
           if (total === 1) {
-            throw new Error(`${chapter.title} 搜刮失败 3 次，本章结果未保存`)
+            throw new Error(`${chapterLabel} 搜刮失败 3 次，本章结果未保存`)
           }
           return null
         }
 
         const nextRetryAt = Date.now() + analyzeRetryDelayMs
         setAnalysisError({
-          chapterTitle: chapter.title,
+          chapterLabel,
           message,
           retryCount: retryCount + 1,
           maxRetries: maxAnalyzeRetries,
           nextRetryAt,
           skipped: false,
         })
-        toast.error(`${chapter.title} 搜刮失败，1 分钟后自动重试`)
+        toast.error(`${chapterLabel} 搜刮失败，1 分钟后自动重试`)
         await waitAnalyzeRetry(nextRetryAt)
         if (shouldStopAnalyzeRef.current) {
           return null
@@ -891,10 +919,15 @@ export function NovelWorkbench() {
     })
     const data = (await response.json()) as AiResponse & AiErrorResponse
     if (!response.ok) {
-      throw new Error(data.error || `${chapter.title} 搜刮失败，本章结果未保存`)
+      throw new Error(
+        cleanChapterError(
+          data.error || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
+          chapter
+        )
+      )
     }
     if (data.mode !== "chapterAnalyze" || !data.memory) {
-      throw new Error(`${chapter.title} 搜刮结果异常，本章结果未保存`)
+      throw new Error(`${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`)
     }
 
     setAnalysisActivity((activity) => ({
@@ -1019,6 +1052,11 @@ export function NovelWorkbench() {
     }
 
     try {
+      const activeCharacterIds = new Set(
+        current.memory.characters
+          .filter((character) => !character.disabled)
+          .map((character) => character.id)
+      )
       const requestPayload = {
         mode: "continue",
         stream: true,
@@ -1027,6 +1065,9 @@ export function NovelWorkbench() {
           targetWords: effectiveTargetWords,
           recentChapterCount: effectiveRecentChapterCount,
           continuePrompt: effectiveContinuePrompt,
+          focusCharacterIds: workspaceSettings.focusCharacterIds.filter((id) =>
+            activeCharacterIds.has(id)
+          ),
           memory: current.memory,
           recentChapters: current.chapters.slice(-effectiveRecentChapterCount),
           currentDraft: {
@@ -1228,6 +1269,39 @@ export function NovelWorkbench() {
     const nextMemory = {
       ...project.memory,
       [key]: currentItems.filter((_, itemIndex) => itemIndex !== index),
+    }
+    updateAndQueueSave({ memory: nextMemory })
+  }
+
+  function updateMemoryItem(key: keyof Memory, index: number, value: string) {
+    if (!project || key === "summary" || key === "characters") {
+      return
+    }
+
+    const currentItems = project.memory[key]
+    if (!Array.isArray(currentItems)) {
+      return
+    }
+
+    const nextMemory = {
+      ...project.memory,
+      [key]: currentItems.map((item, itemIndex) =>
+        itemIndex === index ? value : item
+      ),
+    }
+    updateAndQueueSave({ memory: nextMemory })
+  }
+
+  function updateCharacter(characterId: string, patch: Partial<CharacterProfile>) {
+    if (!project) {
+      return
+    }
+
+    const nextMemory = {
+      ...project.memory,
+      characters: project.memory.characters.map((character) =>
+        character.id === characterId ? { ...character, ...patch } : character
+      ),
     }
     updateAndQueueSave({ memory: nextMemory })
   }
@@ -1513,6 +1587,7 @@ export function NovelWorkbench() {
                 characters={project!.memory.characters}
                 selectedCharacter={selectedCharacter}
                 onSelect={setSelectedCharacterId}
+                onChange={updateCharacter}
               />
             ) : null}
             {mainTab === "outline" ? (
@@ -1521,6 +1596,9 @@ export function NovelWorkbench() {
                 description="长期有效的主线、阶段目标与剧情节点"
                 items={project!.memory.outline}
                 onRemove={(index) => removeMemoryItem("outline", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("outline", index, value)
+                }
               />
             ) : null}
             {mainTab === "style" ? (
@@ -1529,6 +1607,9 @@ export function NovelWorkbench() {
                 description="叙事节奏、语言习惯、视角与文本特征"
                 items={project!.memory.style}
                 onRemove={(index) => removeMemoryItem("style", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("style", index, value)
+                }
               />
             ) : null}
             {mainTab === "timeline" ? (
@@ -1537,6 +1618,9 @@ export function NovelWorkbench() {
                 description="事件顺序、角色状态变化与关键节点"
                 items={project!.memory.timeline}
                 onRemove={(index) => removeMemoryItem("timeline", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("timeline", index, value)
+                }
               />
             ) : null}
             {mainTab === "unresolved" ? (
@@ -1545,6 +1629,9 @@ export function NovelWorkbench() {
                 description="未解悬念、未回收线索与后续需要呼应的剧情点"
                 items={project!.memory.unresolved}
                 onRemove={(index) => removeMemoryItem("unresolved", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("unresolved", index, value)
+                }
               />
             ) : null}
             {mainTab === "goldenFinger" ? (
@@ -1553,6 +1640,9 @@ export function NovelWorkbench() {
                 description="核心能力、系统、特殊资源与使用边界"
                 items={project!.memory.goldenFinger}
                 onRemove={(index) => removeMemoryItem("goldenFinger", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("goldenFinger", index, value)
+                }
               />
             ) : null}
             {mainTab === "worldbuilding" ? (
@@ -1561,6 +1651,9 @@ export function NovelWorkbench() {
                 description="势力、地点、规则、背景与运行逻辑"
                 items={project!.memory.worldbuilding}
                 onRemove={(index) => removeMemoryItem("worldbuilding", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("worldbuilding", index, value)
+                }
               />
             ) : null}
             {mainTab === "constraints" ? (
@@ -1569,6 +1662,9 @@ export function NovelWorkbench() {
                 description="续写必须遵守的边界、禁忌与一致性规则"
                 items={project!.memory.constraints}
                 onRemove={(index) => removeMemoryItem("constraints", index)}
+                onChange={(index, value) =>
+                  updateMemoryItem("constraints", index, value)
+                }
               />
             ) : null}
           </ResizablePanel>
@@ -1765,6 +1861,33 @@ function sortChapterIds(project: NovelProject, chapterIds: string[]) {
 function estimateTokens(value: unknown) {
   const text = typeof value === "string" ? value : JSON.stringify(value)
   return Math.max(0, Math.ceil((text?.length ?? 0) / 1.8))
+}
+
+function getChapterLabel(chapter: NovelProject["chapters"][number]) {
+  return (
+    chapter.title.match(
+      /^\s*(第[零〇一二两三四五六七八九十百千万\d]+[章节回卷集部篇])/
+    )?.[1] ?? `第${chapter.index}章`
+  )
+}
+
+function cleanChapterError(
+  message: string,
+  chapter: NovelProject["chapters"][number],
+  chapterLabel = getChapterLabel(chapter)
+) {
+  if (!chapter.title || chapter.title === chapterLabel) {
+    return message
+  }
+
+  return message.replaceAll(chapter.title, chapterLabel)
+}
+
+function toLines(value: string) {
+  return value
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean)
 }
 
 async function readResponseError(response: Response) {
@@ -2213,6 +2336,7 @@ function AiPanel({
   const [showPromptSettings, setShowPromptSettings] = useState(false)
   const [showUploadSettings, setShowUploadSettings] = useState(false)
   const [showUploadKey, setShowUploadKey] = useState(false)
+  const [showFocusCharacters, setShowFocusCharacters] = useState(false)
   const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
   const analyzedChapterIds = new Set(project.memory.analyzedChapterIds)
   const pendingChapters = sourceChapters.filter(
@@ -2229,6 +2353,15 @@ function AiPanel({
   const effectiveTargetWords = settings.targetWords
   const effectiveRecentChapterCount = settings.recentChapterCount
   const effectiveContinueChapterCount = settings.continueChapterCount
+  const availableFocusCharacters = project.memory.characters.filter(
+    (character) => !character.disabled
+  )
+  const availableFocusCharacterIds = new Set(
+    availableFocusCharacters.map((character) => character.id)
+  )
+  const focusCharacterIds = (settings.focusCharacterIds ?? []).filter((id) =>
+    availableFocusCharacterIds.has(id)
+  )
 
   return (
     <aside className="flex h-full flex-col">
@@ -2406,6 +2539,21 @@ function AiPanel({
                             ...settings,
                             continueChapterCount:
                               Number(event.target.value) || 1,
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field>
+                      <FieldTitle>重点出场角色</FieldTitle>
+                      <FocusCharacterSelect
+                        characters={availableFocusCharacters}
+                        selectedIds={focusCharacterIds}
+                        open={showFocusCharacters}
+                        onOpenChange={setShowFocusCharacters}
+                        onChange={(nextIds) =>
+                          onSettingsChange({
+                            ...settings,
+                            focusCharacterIds: nextIds,
                           })
                         }
                       />
@@ -2675,7 +2823,7 @@ function AnalysisErrorPanel({
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-3">
         <span>
-          {error.chapterTitle}：{error.message}
+          {error.chapterLabel}：{error.message}
         </span>
         {!error.skipped ? (
           <span className="flex items-center justify-between gap-3">
@@ -2695,6 +2843,127 @@ function AnalysisErrorPanel({
   )
 }
 
+function FocusCharacterSelect({
+  characters,
+  selectedIds,
+  open,
+  onOpenChange,
+  onChange,
+}: {
+  characters: CharacterProfile[]
+  selectedIds: string[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onChange: (ids: string[]) => void
+}) {
+  const characterMap = useMemo(
+    () => new Map(characters.map((character) => [character.id, character])),
+    [characters]
+  )
+  const normalizedIds = useMemo(
+    () => selectedIds.filter((id) => characterMap.has(id)),
+    [characterMap, selectedIds]
+  )
+  const selectedCharacters = useMemo(
+    () =>
+      normalizedIds
+        .map((id) => characterMap.get(id))
+        .filter(Boolean) as CharacterProfile[],
+    [characterMap, normalizedIds]
+  )
+
+  function toggleCharacter(characterId: string) {
+    const nextIds = normalizedIds.includes(characterId)
+      ? normalizedIds.filter((id) => id !== characterId)
+      : [...normalizedIds, characterId]
+    onChange(nextIds)
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        className="w-full justify-between"
+        aria-expanded={open}
+        onClick={() => onOpenChange(!open)}
+      >
+        <span className="truncate">
+          {selectedCharacters.length > 0
+            ? selectedCharacters.map((character) => character.name).join("、")
+            : "选择角色"}
+        </span>
+        {open ? (
+          <ChevronDownIcon data-icon="inline-end" />
+        ) : (
+          <ChevronRightIcon data-icon="inline-end" />
+        )}
+      </Button>
+      {selectedCharacters.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {selectedCharacters.map((character, index) => (
+            <Badge
+              key={character.id}
+              variant="secondary"
+              className="h-auto max-w-full py-1"
+            >
+              {index + 1}. {character.name}
+              <button
+                type="button"
+                aria-label={`移除 ${character.name}`}
+                className="ml-1 inline-flex size-4 items-center justify-center rounded-full hover:bg-background/80"
+                onClick={() => toggleCharacter(character.id)}
+              >
+                <XIcon className="size-3" />
+              </button>
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+      {open ? (
+        <div className="rounded-lg border bg-background">
+          {characters.length === 0 ? (
+            <div className="p-3 text-xs text-muted-foreground">
+              暂无可选角色
+            </div>
+          ) : (
+            <ScrollArea className="max-h-52">
+              <div className="flex flex-col gap-1 p-1">
+                {characters.map((character) => {
+                  const order = normalizedIds.indexOf(character.id)
+                  const selected = order >= 0
+
+                  return (
+                    <button
+                      key={character.id}
+                      type="button"
+                      className={cn(
+                        "flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                        selected ? "bg-muted" : ""
+                      )}
+                      onClick={() => toggleCharacter(character.id)}
+                    >
+                      <span className="flex size-5 shrink-0 items-center justify-center rounded-full border text-xs">
+                        {selected ? order + 1 : ""}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">
+                        {character.name}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {character.role || "角色"}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </ScrollArea>
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function MetricItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md border p-3">
@@ -2709,11 +2978,13 @@ function MemorySectionPanel({
   description,
   items,
   onRemove,
+  onChange,
 }: {
   title: string
   description: string
   items: string[]
   onRemove: (index: number) => void
+  onChange: (index: number, value: string) => void
 }) {
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
@@ -2722,7 +2993,7 @@ function MemorySectionPanel({
         <p className="truncate text-xs text-muted-foreground">{description}</p>
       </div>
       <div className="min-h-0 p-4">
-        <MemoryList items={items} onRemove={onRemove} />
+        <MemoryList items={items} onRemove={onRemove} onChange={onChange} />
       </div>
     </aside>
   )
@@ -2731,11 +3002,14 @@ function MemorySectionPanel({
 function MemoryList({
   items,
   onRemove,
+  onChange,
 }: {
   items: string[]
   onRemove: (index: number) => void
+  onChange: (index: number, value: string) => void
 }) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const [editingIndex, setEditingIndex] = useState<number | null>(null)
 
   if (items.length === 0) {
     return (
@@ -2754,52 +3028,72 @@ function MemoryList({
   return (
     <ScrollArea className="h-full">
       <div className="flex flex-wrap content-start gap-2 py-2">
-        {items.map((item, index) => (
-          <Badge
-            key={`${item}-${index}`}
-            variant="secondary"
-            role="button"
-            tabIndex={0}
-            aria-pressed={activeIndex === index}
-            onClick={() =>
-              setActiveIndex((current) => (current === index ? null : index))
-            }
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") {
-                return
+        {items.map((item, index) =>
+          editingIndex === index ? (
+            <InlineEdit
+              key={`edit-${index}`}
+              value={item}
+              multiline
+              className="min-w-64 max-w-full"
+              onCancel={() => setEditingIndex(null)}
+              onSave={(value) => {
+                setEditingIndex(null)
+                if (value.trim()) {
+                  onChange(index, value.trim())
+                }
+              }}
+            />
+          ) : (
+            <Badge
+              key={`${item}-${index}`}
+              variant="secondary"
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeIndex === index}
+              onClick={() =>
+                setActiveIndex((current) => (current === index ? null : index))
               }
-              event.preventDefault()
-              setActiveIndex((current) => (current === index ? null : index))
-            }}
-            className="h-auto max-w-full cursor-pointer px-2 py-1 text-left text-xs leading-5 font-normal whitespace-normal"
-          >
-            <span>{item}</span>
-            {activeIndex === index ? (
-              <span
-                role="button"
-                tabIndex={0}
-                aria-label={`删除 ${item}`}
-                className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-background/80"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  setActiveIndex(null)
-                  onRemove(index)
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" && event.key !== " ") {
-                    return
-                  }
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setActiveIndex(null)
-                  onRemove(index)
-                }}
-              >
-                <XIcon className="size-3" />
-              </span>
-            ) : null}
-          </Badge>
-        ))}
+              onDoubleClick={() => {
+                setActiveIndex(null)
+                setEditingIndex(index)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") {
+                  return
+                }
+                event.preventDefault()
+                setActiveIndex((current) => (current === index ? null : index))
+              }}
+              className="h-auto max-w-full cursor-pointer px-2 py-1 text-left text-xs leading-5 font-normal whitespace-normal"
+            >
+              <span>{item}</span>
+              {activeIndex === index ? (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`删除 ${item}`}
+                  className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-background/80"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setActiveIndex(null)
+                    onRemove(index)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" && event.key !== " ") {
+                      return
+                    }
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setActiveIndex(null)
+                    onRemove(index)
+                  }}
+                >
+                  <XIcon className="size-3" />
+                </span>
+              ) : null}
+            </Badge>
+          )
+        )}
       </div>
     </ScrollArea>
   )
@@ -2809,10 +3103,12 @@ function CharacterPanel({
   characters,
   selectedCharacter,
   onSelect,
+  onChange,
 }: {
   characters: CharacterProfile[]
   selectedCharacter?: CharacterProfile
   onSelect: (id: string) => void
+  onChange: (id: string, patch: Partial<CharacterProfile>) => void
 }) {
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
@@ -2844,7 +3140,11 @@ function CharacterPanel({
                 >
                   <Card
                     className={
-                      selectedCharacter?.id === character.id ? "bg-muted" : ""
+                      selectedCharacter?.id === character.id
+                        ? "bg-muted"
+                        : character.disabled
+                          ? "opacity-60"
+                          : ""
                     }
                   >
                     <CardHeader className="flex-row items-center gap-3">
@@ -2859,22 +3159,42 @@ function CharacterPanel({
                           {character.role || "角色"}
                         </CardDescription>
                       </div>
+                      {character.disabled ? (
+                        <Badge variant="outline" className="ml-auto">
+                          已禁用
+                        </Badge>
+                      ) : null}
                     </CardHeader>
                   </Card>
                 </button>
               ))}
             </div>
           </ScrollArea>
-          <CharacterDetail character={selectedCharacter} />
+          <CharacterDetail character={selectedCharacter} onChange={onChange} />
         </div>
       )}
     </aside>
   )
 }
 
-function CharacterDetail({ character }: { character?: CharacterProfile }) {
+function CharacterDetail({
+  character,
+  onChange,
+}: {
+  character?: CharacterProfile
+  onChange: (id: string, patch: Partial<CharacterProfile>) => void
+}) {
   if (!character) {
     return null
+  }
+
+  const updateText = (key: CharacterTextKey, value: string) => {
+    const patch: Partial<CharacterProfile> = { [key]: value }
+    onChange(character.id, patch)
+  }
+  const updateList = (key: CharacterListKey, value: string[]) => {
+    const patch: Partial<CharacterProfile> = { [key]: value }
+    onChange(character.id, patch)
   }
 
   return (
@@ -2882,33 +3202,93 @@ function CharacterDetail({ character }: { character?: CharacterProfile }) {
       <div className="flex flex-col gap-3 p-4">
         <Card>
           <CardHeader>
-            <div className="flex items-center gap-3">
+            <div className="flex items-start gap-3">
               <div className="flex size-12 items-center justify-center rounded-full bg-primary text-base font-medium text-primary-foreground">
                 {character.name.slice(0, 1) || "人"}
               </div>
               <div className="min-w-0">
-                <CardTitle className="truncate">{character.name}</CardTitle>
-                <CardDescription>{character.role || "角色"}</CardDescription>
+                <EditableTitle
+                  value={character.name}
+                  onSave={(value) => updateText("name", value)}
+                />
+                <EditableDescription
+                  value={character.role}
+                  placeholder="角色"
+                  onSave={(value) => updateText("role", value)}
+                />
               </div>
+              <Toggle
+                pressed={character.disabled ?? false}
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                aria-label={character.disabled ? "启用角色" : "禁用角色"}
+                onPressedChange={(pressed) =>
+                  onChange(character.id, { disabled: pressed })
+                }
+              >
+                <BanIcon data-icon="inline-start" />
+                {character.disabled ? "已禁用" : "禁用"}
+              </Toggle>
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <DetailItem title="人物设定" value={character.summary} />
-            <DetailItem title="外貌" value={character.appearance} />
-            <DetailItem title="性格" value={character.personality} />
-            <DetailItem title="动机" value={character.motivation} />
-            <DetailItem title="当前状态" value={character.status} />
-            <DetailList title="别名" items={character.aliases} />
-            <DetailList title="关系" items={character.relationships} />
-            <DetailList title="能力/资源" items={character.abilities} />
-            <DetailList title="备注" items={character.notes} />
+            <DetailItem
+              title="人物设定"
+              value={character.summary}
+              onChange={(value) => updateText("summary", value)}
+            />
+            <DetailItem
+              title="外貌"
+              value={character.appearance}
+              onChange={(value) => updateText("appearance", value)}
+            />
+            <DetailItem
+              title="性格"
+              value={character.personality}
+              onChange={(value) => updateText("personality", value)}
+            />
+            <DetailItem
+              title="动机"
+              value={character.motivation}
+              onChange={(value) => updateText("motivation", value)}
+            />
+            <DetailItem
+              title="当前状态"
+              value={character.status}
+              onChange={(value) => updateText("status", value)}
+            />
+            <DetailList
+              title="别名"
+              items={character.aliases}
+              onChange={(value) => updateList("aliases", value)}
+            />
+            <DetailList
+              title="关系"
+              items={character.relationships}
+              onChange={(value) => updateList("relationships", value)}
+            />
+            <DetailList
+              title="能力/资源"
+              items={character.abilities}
+              onChange={(value) => updateList("abilities", value)}
+            />
+            <DetailList
+              title="备注"
+              items={character.notes}
+              onChange={(value) => updateList("notes", value)}
+            />
             <div className="flex flex-wrap gap-2">
-              <Badge variant="outline">
-                首次：{character.firstSeen || "待补充"}
-              </Badge>
-              <Badge variant="outline">
-                最近：{character.lastSeen || "待补充"}
-              </Badge>
+              <EditableBadge
+                label="首次"
+                value={character.firstSeen}
+                onSave={(value) => updateText("firstSeen", value)}
+              />
+              <EditableBadge
+                label="最近"
+                value={character.lastSeen}
+                onSave={(value) => updateText("lastSeen", value)}
+              />
             </div>
           </CardContent>
         </Card>
@@ -2917,31 +3297,266 @@ function CharacterDetail({ character }: { character?: CharacterProfile }) {
   )
 }
 
-function DetailItem({ title, value }: { title: string; value: string }) {
+function EditableTitle({
+  value,
+  onSave,
+}: {
+  value: string
+  onSave: (value: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+
+  if (editing) {
+    return (
+      <InlineEdit
+        value={value}
+        className="h-7"
+        onCancel={() => setEditing(false)}
+        onSave={(nextValue) => {
+          setEditing(false)
+          if (nextValue.trim()) {
+            onSave(nextValue.trim())
+          }
+        }}
+      />
+    )
+  }
+
+  return (
+    <CardTitle
+      className="cursor-text truncate"
+      onDoubleClick={() => setEditing(true)}
+    >
+      {value || "未命名"}
+    </CardTitle>
+  )
+}
+
+function EditableDescription({
+  value,
+  placeholder,
+  onSave,
+}: {
+  value: string
+  placeholder: string
+  onSave: (value: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+
+  if (editing) {
+    return (
+      <InlineEdit
+        value={value}
+        className="mt-1 h-7"
+        onCancel={() => setEditing(false)}
+        onSave={(nextValue) => {
+          setEditing(false)
+          onSave(nextValue.trim())
+        }}
+      />
+    )
+  }
+
+  return (
+    <CardDescription
+      className="cursor-text"
+      onDoubleClick={() => setEditing(true)}
+    >
+      {value || placeholder}
+    </CardDescription>
+  )
+}
+
+function EditableBadge({
+  label,
+  value,
+  onSave,
+}: {
+  label: string
+  value: string
+  onSave: (value: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+
+  if (editing) {
+    return (
+      <InlineEdit
+        value={value}
+        className="h-7 w-44 text-xs"
+        onCancel={() => setEditing(false)}
+        onSave={(nextValue) => {
+          setEditing(false)
+          onSave(nextValue.trim())
+        }}
+      />
+    )
+  }
+
+  return (
+    <Badge
+      variant="outline"
+      className="cursor-text"
+      onDoubleClick={() => setEditing(true)}
+    >
+      {label}：{value || "待补充"}
+    </Badge>
+  )
+}
+
+function DetailItem({
+  title,
+  value,
+  onChange,
+}: {
+  title: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+
   return (
     <Field>
       <FieldTitle>{title}</FieldTitle>
-      <FieldDescription>{value || "待补充"}</FieldDescription>
+      {editing ? (
+        <InlineEdit
+          value={value}
+          multiline
+          onCancel={() => setEditing(false)}
+          onSave={(nextValue) => {
+            setEditing(false)
+            onChange(nextValue.trim())
+          }}
+        />
+      ) : (
+        <FieldDescription
+          className="cursor-text whitespace-pre-wrap"
+          onDoubleClick={() => setEditing(true)}
+        >
+          {value || "待补充"}
+        </FieldDescription>
+      )}
     </Field>
   )
 }
 
-function DetailList({ title, items }: { title: string; items: string[] }) {
+function DetailList({
+  title,
+  items,
+  onChange,
+}: {
+  title: string
+  items: string[]
+  onChange: (items: string[]) => void
+}) {
+  const [editing, setEditing] = useState(false)
+
   return (
     <Field>
       <FieldTitle>{title}</FieldTitle>
-      <div className="flex flex-wrap gap-2">
-        {items.length ? (
-          items.map((item) => (
-            <Badge key={item} variant="secondary">
-              {item}
-            </Badge>
-          ))
-        ) : (
-          <Badge variant="outline">待补充</Badge>
-        )}
-      </div>
+      {editing ? (
+        <InlineEdit
+          value={items.join("\n")}
+          multiline
+          onCancel={() => setEditing(false)}
+          onSave={(value) => {
+            setEditing(false)
+            onChange(toLines(value))
+          }}
+        />
+      ) : (
+        <div
+          className="flex cursor-text flex-wrap gap-2"
+          onDoubleClick={() => setEditing(true)}
+        >
+          {items.length ? (
+            items.map((item) => (
+              <Badge key={item} variant="secondary">
+                {item}
+              </Badge>
+            ))
+          ) : (
+            <Badge variant="outline">待补充</Badge>
+          )}
+        </div>
+      )}
     </Field>
+  )
+}
+
+function InlineEdit({
+  value,
+  multiline = false,
+  className,
+  onCancel,
+  onSave,
+}: {
+  value: string
+  multiline?: boolean
+  className?: string
+  onCancel: () => void
+  onSave: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(value)
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const cancelledRef = useRef(false)
+
+  useEffect(() => {
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [])
+
+  const save = () => {
+    if (cancelledRef.current) {
+      return
+    }
+    onSave(draft)
+  }
+  const cancel = () => {
+    cancelledRef.current = true
+    onCancel()
+  }
+
+  if (multiline) {
+    return (
+      <Textarea
+        ref={inputRef as Ref<HTMLTextAreaElement>}
+        value={draft}
+        rows={Math.max(2, Math.min(8, draft.split("\n").length))}
+        className={cn("min-h-16 resize-y text-xs leading-5", className)}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault()
+            cancel()
+          }
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            save()
+          }
+        }}
+      />
+    )
+  }
+
+  return (
+    <Input
+      ref={inputRef as Ref<HTMLInputElement>}
+      value={draft}
+      className={className}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={save}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault()
+          cancel()
+        }
+        if (event.key === "Enter") {
+          event.preventDefault()
+          save()
+        }
+      }}
+    />
   )
 }
 

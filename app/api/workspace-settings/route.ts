@@ -14,6 +14,7 @@ const workspaceSettingsSchema = z.object({
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
+  focusCharacterIds: z.array(z.string()).optional(),
   upload: z.object({
     url: z.string(),
     apiKey: z.string(),

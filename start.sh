@@ -21,12 +21,12 @@ if ! command -v pnpm >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "开始构建 HandyNovel macOS 安装包..."
+echo "开始构建 HandyNovel macOS App..."
 echo "项目目录：$(pwd)"
 echo
 
 pnpm run desktop:dist:mac
 
 echo
-echo "构建完成。安装包位置："
-ls -lh dist/HandyNovel-mac-arm64.dmg
+echo "构建完成。App 位置："
+ls -ldh dist/mac-arm64/HandyNovel.app

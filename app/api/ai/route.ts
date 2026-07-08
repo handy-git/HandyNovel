@@ -22,6 +22,7 @@ const characterSchema = z.object({
   name: z.string(),
   aliases: z.array(z.string()).optional(),
   role: z.string().optional(),
+  disabled: z.boolean().optional(),
   summary: z.string().optional(),
   appearance: z.string().optional(),
   personality: z.string().optional(),
@@ -66,6 +67,7 @@ const projectPayloadSchema = z.object({
   targetWords: z.number().optional(),
   recentChapterCount: z.number().optional(),
   continuePrompt: z.string().optional(),
+  focusCharacterIds: z.array(z.string()).optional(),
   memory: memorySchema.optional(),
   chapter: chapterSchema.optional(),
   chapters: z.array(chapterSchema).optional(),
@@ -495,7 +497,7 @@ function chapterAnalyzePrompt(
     金手指: memory.goldenFinger,
     世界观: memory.worldbuilding,
     约束: memory.constraints,
-    角色: memory.characters,
+    角色: memory.characters.filter((character) => !character.disabled),
   }
 
   return [
@@ -552,6 +554,7 @@ function continuePrompt(project: ProjectPayload | undefined, prompt: string) {
     "}",
     `目标字数：${project?.targetWords ?? 3000}`,
     `参考最近章节数：${project?.recentChapterCount ?? 3}`,
+    getFocusCharacterPrompt(project),
     "续写上下文如下：",
     JSON.stringify(buildContinuationContext(project), null, 2).slice(0, 32000),
   ].join("\n")
@@ -565,6 +568,7 @@ function streamContinuePrompt(
     prompt,
     `目标字数：${project?.targetWords ?? 3000}`,
     `参考最近章节数：${project?.recentChapterCount ?? 3}`,
+    getFocusCharacterPrompt(project),
     "请根据续写上下文中的最近章节、角色、大纲、风格、时间线、伏笔金手指、世界观和约束续写下一章。",
     "输出格式：第一行章节标题，空一行后输出正文。不要输出 JSON，不要解释。",
     "续写上下文如下：",
@@ -574,6 +578,10 @@ function streamContinuePrompt(
 
 function buildContinuationContext(project: ProjectPayload | undefined) {
   const memory = project?.memory ?? fallbackMemory
+  const activeCharacters = memory.characters.filter(
+    (character) => !character.disabled
+  )
+  const focusedCharacters = getFocusedCharacters(project, activeCharacters)
 
   return {
     项目名: project?.name ?? "当前小说",
@@ -582,7 +590,12 @@ function buildContinuationContext(project: ProjectPayload | undefined) {
     最近章节: project?.recentChapters ?? [],
     当前新章: project?.currentDraft ?? null,
     摘要: memory.summary,
-    角色: memory.characters,
+    角色: activeCharacters,
+    出场倾向角色: focusedCharacters.map((character, index) => ({
+      顺序: index + 1,
+      角色: character.name,
+      提示: "提高出场率，但不要强制只让该角色出场。",
+    })),
     大纲: memory.outline,
     风格: memory.style,
     时间线: memory.timeline,
@@ -591,6 +604,38 @@ function buildContinuationContext(project: ProjectPayload | undefined) {
     世界观: memory.worldbuilding,
     约束: memory.constraints,
   }
+}
+
+function getFocusedCharacters(
+  project: ProjectPayload | undefined,
+  characters: CharacterProfile[]
+) {
+  const ids = project?.focusCharacterIds ?? []
+  if (ids.length === 0 || characters.length === 0) {
+    return []
+  }
+
+  const map = new Map(characters.map((character) => [character.id, character]))
+  return ids.map((id) => map.get(id)).filter(Boolean) as CharacterProfile[]
+}
+
+function getFocusCharacterPrompt(project: ProjectPayload | undefined) {
+  const memory = project?.memory ?? fallbackMemory
+  const focusedCharacters = getFocusedCharacters(
+    project,
+    memory.characters.filter((character) => !character.disabled)
+  )
+  if (focusedCharacters.length === 0) {
+    return "角色出场倾向：无指定，按剧情自然安排。"
+  }
+
+  return [
+    "角色出场倾向：",
+    `按选择顺序适度提高以下角色的出场率：${focusedCharacters
+      .map((character, index) => `${index + 1}. ${character.name}`)
+      .join("；")}。`,
+    "这只是出场概率倾向，不要写成只有这些角色出场，也不要为出场牺牲剧情逻辑。",
+  ].join("\n")
 }
 
 function normalizeReturnedMemory(memory: z.infer<typeof memorySchema>): Memory {
@@ -602,6 +647,7 @@ function normalizeReturnedMemory(memory: z.infer<typeof memorySchema>): Memory {
       name: character.name,
       aliases: character.aliases ?? [],
       role: character.role ?? "角色",
+      disabled: character.disabled ?? false,
       summary: character.summary ?? "",
       appearance: character.appearance ?? "",
       personality: character.personality ?? "",

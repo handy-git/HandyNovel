@@ -36,6 +36,7 @@ const projectSchema = z.object({
         name: z.string(),
         aliases: z.array(z.string()),
         role: z.string(),
+        disabled: z.boolean().optional(),
         summary: z.string(),
         appearance: z.string(),
         personality: z.string(),

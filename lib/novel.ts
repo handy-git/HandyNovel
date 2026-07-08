@@ -12,6 +12,7 @@ export type CharacterProfile = {
   name: string
   aliases: string[]
   role: string
+  disabled?: boolean
   summary: string
   appearance: string
   personality: string
@@ -401,6 +402,7 @@ function createCharacterProfile(
     name,
     aliases: character.aliases ?? [],
     role: character.role ?? "角色",
+    disabled: character.disabled ?? false,
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",
     personality: character.personality ?? "",
@@ -431,6 +433,7 @@ function mergeCharacters(
         ? {
             ...current,
             ...character,
+            disabled: current.disabled ?? character.disabled ?? false,
             aliases: mergeList(current.aliases, character.aliases, 12),
             relationships: mergeList(
               current.relationships,

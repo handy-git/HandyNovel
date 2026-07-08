@@ -26,6 +26,7 @@ export type WorkspaceSettings = {
   recentChapterCount: number
   targetWords: number
   continueChapterCount: number
+  focusCharacterIds: string[]
   upload: UploadSettings
 }
 
@@ -156,6 +157,7 @@ export function normalizeWorkspaceSettings(
       settings.continueChapterCount && settings.continueChapterCount > 0
         ? settings.continueChapterCount
         : fallback.continueChapterCount,
+    focusCharacterIds: settings.focusCharacterIds ?? [],
     upload: {
       url: settings.upload?.url || "",
       apiKey: settings.upload?.apiKey || "",

@@ -16,7 +16,7 @@
     "desktop:pack:mac": "node scripts/clean-mac-output.cjs && pnpm run desktop:prepare && node node_modules/electron/install.js && electron-builder --mac --dir --arm64 --config.electronDist=node_modules/electron/dist",
     "desktop:pack:win": "pnpm run desktop:prepare && electron-builder --win --dir --x64 --arm64",
     "desktop:dist": "pnpm run desktop:prepare && electron-builder",
-    "desktop:dist:mac": "node scripts/clean-mac-output.cjs && pnpm run desktop:prepare && node node_modules/electron/install.js && electron-builder --mac --dir --arm64 --config.electronDist=node_modules/electron/dist && node scripts/create-mac-dmg.cjs",
+    "desktop:dist:mac": "node scripts/clean-mac-output.cjs && pnpm run desktop:prepare && node node_modules/electron/install.js && electron-builder --mac --dir --arm64 --config.electronDist=node_modules/electron/dist",
     "desktop:dist:win": "pnpm run desktop:prepare && electron-builder --win nsis zip --x64 --arm64",
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
@@ -43,21 +43,7 @@
       "main": "electron/main.cjs"
     },
     "mac": {
-      "category": "public.app-category.productivity",
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "arm64"
-          ]
-        }
-      ]
+      "category": "public.app-category.productivity"
     },
     "win": {
       "target": [
