@@ -21,6 +21,19 @@ export type AppSettings = {
   continueChapterCount: number
 }
 
+export type WorkspaceSettings = {
+  prompts: Record<SceneKey, string>
+  recentChapterCount: number
+  targetWords: number
+  continueChapterCount: number
+  upload: UploadSettings
+}
+
+export type UploadSettings = {
+  url: string
+  apiKey: string
+}
+
 const settingsFileName = "settings.json"
 
 export const defaultPrompts: Record<SceneKey, string> = {
@@ -44,7 +57,7 @@ export async function getAppSettings(): Promise<AppSettings> {
   }
 }
 
-export async function saveAppSettings(settings: AppSettings) {
+export async function saveAppSettings(settings: Partial<AppSettings>) {
   const normalized = normalizeSettings(settings)
   await fs.ensureDir(await getConfigDir())
   await fs.writeJson(await getSettingsPath(), normalized, { spaces: 2 })
@@ -118,6 +131,35 @@ function defaultSettings(): AppSettings {
     recentChapterCount: 3,
     targetWords: 3000,
     continueChapterCount: 1,
+  }
+}
+
+export function normalizeWorkspaceSettings(
+  settings: Partial<WorkspaceSettings>,
+  fallback: AppSettings
+): WorkspaceSettings {
+  return {
+    prompts: {
+      chapterAnalyze:
+        settings.prompts?.chapterAnalyze || fallback.prompts.chapterAnalyze,
+      continue: settings.prompts?.continue || fallback.prompts.continue,
+    },
+    recentChapterCount:
+      settings.recentChapterCount && settings.recentChapterCount > 0
+        ? settings.recentChapterCount
+        : fallback.recentChapterCount,
+    targetWords:
+      settings.targetWords && settings.targetWords > 0
+        ? settings.targetWords
+        : fallback.targetWords,
+    continueChapterCount:
+      settings.continueChapterCount && settings.continueChapterCount > 0
+        ? settings.continueChapterCount
+        : fallback.continueChapterCount,
+    upload: {
+      url: settings.upload?.url || "",
+      apiKey: settings.upload?.apiKey || "",
+    },
   }
 }
 

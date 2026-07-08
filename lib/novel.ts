@@ -4,6 +4,7 @@ export type Chapter = {
   title: string
   content: string
   wordCount: number
+  uploadedAt?: string
 }
 
 export type CharacterProfile = {
@@ -41,13 +42,6 @@ export type Draft = {
   content: string
 }
 
-export type ProjectAiOverrides = {
-  continuePrompt?: string
-  targetWords?: number
-  recentChapterCount?: number
-  continueChapterCount?: number
-}
-
 export type NovelProject = {
   id: string
   name: string
@@ -60,9 +54,6 @@ export type NovelProject = {
   activeChapterId: string
   memory: Memory
   draft: Draft
-  targetWords: number
-  recentChapterCount?: number
-  aiOverrides?: ProjectAiOverrides
 }
 
 const titlePattern =
@@ -117,8 +108,6 @@ export function createProject(fileName: string, text: string): NovelProject {
     sourceChapterCount: chapters.length,
     activeChapterId,
     memory: createEmptyMemory(),
-    targetWords: 3000,
-    recentChapterCount: 3,
     draft: {
       title: getNextChapterTitle(chapters),
       content: "",
@@ -150,8 +139,6 @@ export function normalizeProject(project: NovelProject): NovelProject {
     ...project,
     memory: normalizeMemory(project.memory),
     sourceChapterCount: project.sourceChapterCount || project.chapters.length,
-    targetWords: project.targetWords || 3000,
-    recentChapterCount: project.recentChapterCount || 3,
   }
 }
 

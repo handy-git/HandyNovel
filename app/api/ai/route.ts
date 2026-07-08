@@ -10,12 +10,12 @@ import {
   type Memory,
 } from "@/lib/novel"
 import {
-  getAppSettings,
   getProviderForScene,
   type AiProvider,
   type SceneKey,
 } from "@/lib/app-settings"
 import { appendAnalyzeLog } from "@/lib/workspace"
+import { getWorkspaceSettings } from "@/lib/workspace-settings"
 
 const characterSchema = z.object({
   id: z.string().optional(),
@@ -108,6 +108,7 @@ const fallbackMemory: Memory = {
   constraints: [],
   analyzedChapterIds: [],
 }
+const defaultThinking = { thinking: { type: "disabled" } } as const
 
 export async function POST(request: Request) {
   const json = await readJson(request)
@@ -133,10 +134,15 @@ export async function POST(request: Request) {
         ? await callChapterAnalyze(project)
         : await callContinuation(project)
   } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "AI 调用失败，请检查模型配置"
+    if (mode === "chapterAnalyze") {
+      return NextResponse.json({ error: message }, { status: 502 })
+    }
+
     data = {
       ...mockResponse(mode, project),
-      note:
-        error instanceof Error ? error.message : "AI 调用失败，已使用本地结果",
+      note: message,
     }
   }
 
@@ -162,15 +168,16 @@ async function readJson(request: Request) {
 }
 
 async function callChapterAnalyze(project: ProjectPayload | undefined) {
-  const settings = await getAppSettings()
+  const settings = await getWorkspaceSettings()
   const provider = await getProviderForScene("chapterAnalyze")
 
   if (!isProviderReady(provider)) {
-    return mockResponse("chapterAnalyze", project)
+    throw new Error("未配置逐章搜刮模型，请先检查场景绑定")
   }
 
   const client = await createClient("chapterAnalyze")
   const completion = await client.chat.completions.create({
+    ...defaultThinking,
     model: provider.model,
     temperature: 0.2,
     messages: [
@@ -188,11 +195,11 @@ async function callChapterAnalyze(project: ProjectPayload | undefined) {
   const content = completion.choices[0]?.message?.content
 
   if (!content) {
-    throw new Error("AI 返回为空，已使用本地分析")
+    throw new Error("AI 返回为空，请稍后重试")
   }
 
   const data = chapterAnalyzeResponseSchema.parse(
-    JSON.parse(stripJsonFence(content))
+    parseAiJson(content, "逐章搜刮")
   )
 
   return {
@@ -202,7 +209,7 @@ async function callChapterAnalyze(project: ProjectPayload | undefined) {
 }
 
 async function callContinuation(project: ProjectPayload | undefined) {
-  const settings = await getAppSettings()
+  const settings = await getWorkspaceSettings()
   const provider = await getProviderForScene("continue")
 
   if (!isProviderReady(provider)) {
@@ -211,6 +218,7 @@ async function callContinuation(project: ProjectPayload | undefined) {
 
   const client = await createClient("continue")
   const completion = await client.chat.completions.create({
+    ...defaultThinking,
     model: provider.model,
     temperature: 0.75,
     messages: [
@@ -234,11 +242,11 @@ async function callContinuation(project: ProjectPayload | undefined) {
     throw new Error("AI 返回为空，已使用本地续写")
   }
 
-  return continueResponseSchema.parse(JSON.parse(stripJsonFence(content)))
+  return continueResponseSchema.parse(parseAiJson(content, "续写"))
 }
 
 async function streamContinuation(project: ProjectPayload | undefined) {
-  const settings = await getAppSettings()
+  const settings = await getWorkspaceSettings()
   const provider = await getProviderForScene("continue")
   const encoder = new TextEncoder()
 
@@ -263,6 +271,7 @@ async function streamContinuation(project: ProjectPayload | undefined) {
       try {
         const client = await createClient("continue")
         const completion = await client.chat.completions.create({
+          ...defaultThinking,
           model: provider.model,
           temperature: 0.75,
           stream: true,
@@ -385,6 +394,15 @@ function stripJsonFence(content: string) {
     .replace(/\s*```$/, "")
 }
 
+function parseAiJson(content: string, scene: string) {
+  const text = stripJsonFence(content)
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`${scene}返回非 JSON：${text.slice(0, 120)}`)
+  }
+}
+
 function mockResponse(
   mode: "chapterAnalyze" | "continue",
   project?: ProjectPayload
@@ -458,8 +476,6 @@ function mockContinue(
     memory: project?.memory
       ? normalizeReturnedMemory(project.memory)
       : fallbackMemory,
-    targetWords: project?.targetWords ?? 3000,
-    recentChapterCount: project?.recentChapterCount ?? 3,
     draft: project?.currentDraft ?? { title: "续写", content: "" },
   })
 

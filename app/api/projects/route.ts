@@ -22,6 +22,7 @@ const projectSchema = z.object({
       title: z.string(),
       content: z.string(),
       wordCount: z.number(),
+      uploadedAt: z.string().optional(),
     })
   ),
   sourceChapterCount: z.number().optional(),
@@ -59,22 +60,10 @@ const projectSchema = z.object({
     title: z.string(),
     content: z.string(),
   }),
-  targetWords: z.number(),
-  recentChapterCount: z.number().optional(),
-  aiOverrides: z
-    .object({
-      continuePrompt: z.string().optional(),
-      targetWords: z.number().optional(),
-      recentChapterCount: z.number().optional(),
-      continueChapterCount: z.number().optional(),
-    })
-    .optional(),
 })
 
 const importSchema = z.object({
   txtPath: z.string().min(1),
-  targetWords: z.number().optional(),
-  recentChapterCount: z.number().optional(),
 })
 
 export async function GET() {
@@ -106,12 +95,7 @@ export async function POST(request: Request) {
 
     const text = await fs.readFile(txtPath, "utf8")
     const created = createProject(path.basename(txtPath), text)
-    const project = await saveProject({
-      ...created,
-      targetWords: imported.data.targetWords ?? created.targetWords,
-      recentChapterCount:
-        imported.data.recentChapterCount ?? created.recentChapterCount,
-    })
+    const project = await saveProject(created)
 
     return NextResponse.json({ project })
   }

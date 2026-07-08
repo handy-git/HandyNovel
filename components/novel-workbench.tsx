@@ -27,11 +27,12 @@ import {
   SettingsIcon,
   SparklesIcon,
   SquareSplitVerticalIcon,
+  XIcon,
   UploadIcon,
   UserIcon,
 } from "lucide-react"
 import Image from "next/image"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react"
 import type { GroupImperativeHandle } from "react-resizable-panels"
 import { toast } from "sonner"
 import { useDebouncedCallback } from "use-debounce"
@@ -46,10 +47,13 @@ import {
   type CharacterProfile,
   type Memory,
   type NovelProject,
-  type ProjectAiOverrides,
 } from "@/lib/novel"
 import { useNovelStore } from "@/lib/novel-store"
-import type { AiProvider, AppSettings } from "@/lib/app-settings"
+import type {
+  AiProvider,
+  AppSettings,
+  WorkspaceSettings,
+} from "@/lib/app-settings"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -111,6 +115,10 @@ type AiResponse = {
   note?: string
 }
 
+type AiErrorResponse = {
+  error?: string
+}
+
 type WorkspaceState = {
   workspacePath: string
   knownWorkspacePaths: string[]
@@ -132,6 +140,7 @@ type MainTab =
   | "style"
   | "timeline"
   | "unresolved"
+  | "goldenFinger"
   | "worldbuilding"
   | "constraints"
   | "settings"
@@ -147,12 +156,22 @@ type PanelVisibility = Record<PanelKey, boolean>
 type AnalysisActivity = {
   status: "idle" | "running" | "stopping" | "done"
   currentTitle: string
+  currentChapterIndex: number
   startedAt: number
   chapterStartedAt: number
   inputTokens: number
   outputTokens: number
   lastHighlights: string[]
   logName: string
+}
+
+type AnalysisError = {
+  chapterTitle: string
+  message: string
+  retryCount: number
+  maxRetries: number
+  nextRetryAt: number
+  skipped: boolean
 }
 
 const defaultPanelLayout: PanelLayout = {
@@ -163,6 +182,8 @@ const defaultPanelLayout: PanelLayout = {
 
 const panelLayoutStorageKey = "handy-novel-panel-layout"
 const panelVisibilityStorageKey = "handy-novel-panel-visibility"
+const analyzeRetryDelayMs = 60_000
+const maxAnalyzeRetries = 3
 
 const defaultPanelVisibility: PanelVisibility = {
   chapters: true,
@@ -177,7 +198,8 @@ const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
     { value: "outline", label: "大纲", compact: false },
     { value: "style", label: "风格", compact: false },
     { value: "timeline", label: "时间线", compact: false },
-    { value: "unresolved", label: "伏笔金手指", compact: false },
+    { value: "unresolved", label: "伏笔", compact: false },
+    { value: "goldenFinger", label: "金手指", compact: false },
     { value: "worldbuilding", label: "世界观", compact: false },
     { value: "constraints", label: "约束", compact: false },
   ]
@@ -207,6 +229,17 @@ const defaultSettings: AppSettings = {
   continueChapterCount: 1,
 }
 
+const defaultWorkspaceSettings: WorkspaceSettings = {
+  prompts: defaultSettings.prompts,
+  recentChapterCount: defaultSettings.recentChapterCount,
+  targetWords: defaultSettings.targetWords,
+  continueChapterCount: defaultSettings.continueChapterCount,
+  upload: {
+    url: "",
+    apiKey: "",
+  },
+}
+
 export function NovelWorkbench() {
   const project = useNovelStore((state) => state.project)
   const setProject = useNovelStore((state) => state.setProject)
@@ -216,8 +249,12 @@ export function NovelWorkbench() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("models")
   const [isMainNavExpanded, setIsMainNavExpanded] = useState(true)
   const [selectedCharacterId, setSelectedCharacterId] = useState("")
+  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([])
   const [chapterOrder, setChapterOrder] = useState<"asc" | "desc">("asc")
   const [settings, setSettings] = useState<AppSettings>(defaultSettings)
+  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(
+    defaultWorkspaceSettings
+  )
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [isAnalyzeStopping, setIsAnalyzeStopping] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState({
@@ -227,6 +264,7 @@ export function NovelWorkbench() {
   const [analysisActivity, setAnalysisActivity] = useState<AnalysisActivity>({
     status: "idle",
     currentTitle: "",
+    currentChapterIndex: 0,
     startedAt: 0,
     chapterStartedAt: 0,
     inputTokens: 0,
@@ -234,8 +272,11 @@ export function NovelWorkbench() {
     lastHighlights: [],
     logName: "",
   })
+  const [analysisError, setAnalysisError] = useState<AnalysisError | null>(null)
   const shouldStopAnalyzeRef = useRef(false)
+  const retryNowRef = useRef<(() => void) | null>(null)
   const [isWriting, setIsWriting] = useState(false)
+  const [isUploading, setIsUploading] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isSavingSettings, setIsSavingSettings] = useState(false)
   const [isChoosingWorkspace, setIsChoosingWorkspace] = useState(false)
@@ -269,6 +310,12 @@ export function NovelWorkbench() {
   const saveSettingsLater = useDebouncedCallback((next: AppSettings) => {
     void saveSettings(next, false)
   }, 800)
+  const saveWorkspaceSettingsLater = useDebouncedCallback(
+    (next: WorkspaceSettings) => {
+      void saveWorkspaceSettings(next, false)
+    },
+    800
+  )
   const hasAnalyzedChapters = Boolean(project?.memory.analyzedChapterIds.length)
   const workspaceReady =
     hasEnteredWorkspace &&
@@ -284,16 +331,10 @@ export function NovelWorkbench() {
   const visibleMainNavItems = isMainNavExpanded
     ? mainNavItems
     : mainNavItems.filter((item) => item.compact)
-  const effectiveTargetWords =
-    project?.aiOverrides?.targetWords ?? settings.targetWords
-  const effectiveRecentChapterCount =
-    project?.aiOverrides?.recentChapterCount ?? settings.recentChapterCount
-  const effectiveContinueChapterCount =
-    project?.aiOverrides?.continueChapterCount ??
-    settings.continueChapterCount ??
-    1
-  const effectiveContinuePrompt =
-    project?.aiOverrides?.continuePrompt || settings.prompts.continue
+  const effectiveTargetWords = workspaceSettings.targetWords
+  const effectiveRecentChapterCount = workspaceSettings.recentChapterCount
+  const effectiveContinueChapterCount = workspaceSettings.continueChapterCount
+  const effectiveContinuePrompt = workspaceSettings.prompts.continue
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -301,6 +342,7 @@ export function NovelWorkbench() {
     }, 0)
     void loadWorkspaceState()
     void loadSettings()
+    void loadWorkspaceSettings()
 
     return () => window.clearTimeout(timer)
   }, [])
@@ -317,6 +359,18 @@ export function NovelWorkbench() {
       applyPanelLayout(normalizePanelLayout(nextLayout, nextVisibility))
     })
   }, [])
+
+  useEffect(() => {
+    if (!project) {
+      setSelectedChapterIds([])
+      return
+    }
+
+    const chapterIds = new Set(project.chapters.map((chapter) => chapter.id))
+    setSelectedChapterIds((current) =>
+      current.filter((chapterId) => chapterIds.has(chapterId))
+    )
+  }, [project])
 
   async function importTxtFromWorkspace() {
     if (projectSummaries.length > 0) {
@@ -342,11 +396,7 @@ export function NovelWorkbench() {
       const response = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          txtPath,
-          targetWords: settings.targetWords,
-          recentChapterCount: settings.recentChapterCount,
-        }),
+        body: JSON.stringify({ txtPath }),
       })
       if (!response.ok) {
         throw new Error("import failed")
@@ -383,6 +433,15 @@ export function NovelWorkbench() {
     setSettings((await response.json()) as AppSettings)
   }
 
+  async function loadWorkspaceSettings() {
+    const response = await fetch("/api/workspace-settings")
+    if (!response.ok) {
+      setWorkspaceSettings(defaultWorkspaceSettings)
+      return
+    }
+    setWorkspaceSettings((await response.json()) as WorkspaceSettings)
+  }
+
   async function chooseWorkspace() {
     if (!desktopApi || workspaceState?.locked || isChoosingWorkspace) {
       return
@@ -412,6 +471,7 @@ export function NovelWorkbench() {
         resetStoredProject()
         const projects = await loadProjectSummaries()
         await loadSettings()
+        await loadWorkspaceSettings()
         if (projects[0]) {
           await loadProject(projects[0].id, false)
         }
@@ -433,6 +493,7 @@ export function NovelWorkbench() {
       resetStoredProject()
       const projects = await loadProjectSummaries()
       await loadSettings()
+      await loadWorkspaceSettings()
       if (projects[0]) {
         await loadProject(projects[0].id, false)
       }
@@ -548,6 +609,106 @@ export function NovelWorkbench() {
     }
   }
 
+  async function saveWorkspaceSettings(
+    next = workspaceSettings,
+    showToast = true
+  ) {
+    setIsSavingSettings(true)
+    try {
+      const response = await fetch("/api/workspace-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+      })
+      if (!response.ok) {
+        throw new Error("workspace settings save failed")
+      }
+      const data = (await response.json()) as WorkspaceSettings
+      setWorkspaceSettings(data)
+      if (showToast) {
+        toast.success("设置已保存到工作目录")
+      }
+    } catch {
+      toast.error("工作目录设置保存失败")
+    } finally {
+      setIsSavingSettings(false)
+    }
+  }
+
+  async function uploadChapters(chapterIds: string[]) {
+    if (!project || isUploading) {
+      return
+    }
+
+    const upload = workspaceSettings.upload
+    if (!upload.url.trim() || !upload.apiKey.trim()) {
+      toast.error("请先在 AI 中配置上传接口和 API Key")
+      return
+    }
+
+    const selectedIds = new Set(chapterIds)
+    const chapters = project.chapters.filter((chapter) =>
+      selectedIds.has(chapter.id)
+    )
+    if (chapters.length === 0) {
+      toast.warning("请选择要上传的章节")
+      return
+    }
+
+    setIsUploading(true)
+    let currentProject = project
+    const uploadedIds: string[] = []
+    try {
+      for (const [index, chapter] of chapters.entries()) {
+        const response = await fetch("/api/upload-chapter", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: upload.url.trim(),
+            apiKey: upload.apiKey.trim(),
+            title: chapter.title,
+            content: chapter.content,
+          }),
+        })
+
+        if (!response.ok) {
+          const data = (await response.json().catch(() => null)) as {
+            error?: string
+          } | null
+          throw new Error(data?.error || `${chapter.title} 上传失败`)
+        }
+
+        uploadedIds.push(chapter.id)
+        currentProject = {
+          ...currentProject,
+          chapters: currentProject.chapters.map((item) =>
+            item.id === chapter.id
+              ? { ...item, uploadedAt: new Date().toISOString() }
+              : item
+          ),
+        }
+        updateProject({ chapters: currentProject.chapters })
+        toast.success(
+          `已上传 ${index + 1}/${chapters.length}：${chapter.title}`
+        )
+      }
+      if (uploadedIds.length > 0) {
+        await saveProject(currentProject, false)
+      }
+    } catch (error) {
+      if (uploadedIds.length > 0) {
+        await saveProject(currentProject, false)
+      }
+      toast.error(
+        error instanceof Error
+          ? `${error.message}，已停止后续上传`
+          : "章节上传失败，已停止后续上传"
+      )
+    } finally {
+      setIsUploading(false)
+    }
+  }
+
   async function analyzeChapters(chapterId?: string) {
     if (!project || isAnalyzing) {
       return
@@ -568,9 +729,11 @@ export function NovelWorkbench() {
     setIsAnalyzeStopping(false)
     shouldStopAnalyzeRef.current = false
     setAnalysisProgress({ done: 0, total: pending.length })
+    setAnalysisError(null)
     setAnalysisActivity({
       status: "running",
       currentTitle: pending[0]?.title ?? "",
+      currentChapterIndex: pending[0]?.index ?? 0,
       startedAt: Date.now(),
       chapterStartedAt: Date.now(),
       inputTokens: 0,
@@ -579,10 +742,21 @@ export function NovelWorkbench() {
       logName: "",
     })
     let current = project
+    let hasSkippedChapter = false
 
     try {
       for (const [index, chapter] of pending.entries()) {
-        current = await analyzeChapterAndSave(current, chapter)
+        const nextProject = await analyzeChapterWithRetry(
+          current,
+          chapter,
+          index,
+          pending.length
+        )
+        if (nextProject) {
+          current = nextProject
+        } else if (!shouldStopAnalyzeRef.current) {
+          hasSkippedChapter = true
+        }
         setAnalysisProgress({ done: index + 1, total: pending.length })
         if (shouldStopAnalyzeRef.current) {
           setAnalysisActivity((activity) => ({
@@ -595,16 +769,96 @@ export function NovelWorkbench() {
       }
       if (!shouldStopAnalyzeRef.current) {
         setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-        toast.success("逐章搜刮完成")
+        toast.success(
+          hasSkippedChapter ? "逐章搜刮完成，部分章节已跳过" : "逐章搜刮完成"
+        )
       }
-    } catch {
+    } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.error("逐章搜刮中断，已保留已完成章节")
+      toast.error(
+        error instanceof Error ? error.message : "逐章搜刮失败，本章结果未保存"
+      )
     } finally {
       setIsAnalyzing(false)
       setIsAnalyzeStopping(false)
       shouldStopAnalyzeRef.current = false
+      retryNowRef.current = null
     }
+  }
+
+  async function analyzeChapterWithRetry(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number],
+    index: number,
+    total: number
+  ) {
+    for (let retryCount = 0; retryCount <= maxAnalyzeRetries; retryCount += 1) {
+      if (shouldStopAnalyzeRef.current) {
+        return null
+      }
+
+      try {
+        setAnalysisError(null)
+        setAnalysisProgress({ done: index, total })
+        return await analyzeChapterAndSave(current, chapter)
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "本章搜刮失败，结果未保存"
+        if (retryCount >= maxAnalyzeRetries) {
+          setAnalysisError({
+            chapterTitle: chapter.title,
+            message,
+            retryCount,
+            maxRetries: maxAnalyzeRetries,
+            nextRetryAt: 0,
+            skipped: true,
+          })
+          toast.error(`${chapter.title} 搜刮失败 3 次，已跳过`)
+          if (total === 1) {
+            throw new Error(`${chapter.title} 搜刮失败 3 次，本章结果未保存`)
+          }
+          return null
+        }
+
+        const nextRetryAt = Date.now() + analyzeRetryDelayMs
+        setAnalysisError({
+          chapterTitle: chapter.title,
+          message,
+          retryCount: retryCount + 1,
+          maxRetries: maxAnalyzeRetries,
+          nextRetryAt,
+          skipped: false,
+        })
+        toast.error(`${chapter.title} 搜刮失败，1 分钟后自动重试`)
+        await waitAnalyzeRetry(nextRetryAt)
+        if (shouldStopAnalyzeRef.current) {
+          return null
+        }
+      }
+    }
+
+    return null
+  }
+
+  function retryAnalyzeNow() {
+    retryNowRef.current?.()
+  }
+
+  function waitAnalyzeRetry(nextRetryAt: number) {
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        retryNowRef.current = null
+        resolve()
+      }
+      const timeout = window.setTimeout(
+        finish,
+        Math.max(0, nextRetryAt - Date.now())
+      )
+      retryNowRef.current = () => {
+        window.clearTimeout(timeout)
+        finish()
+      }
+    })
   }
 
   async function analyzeChapterAndSave(
@@ -624,6 +878,7 @@ export function NovelWorkbench() {
       ...activity,
       status: shouldStopAnalyzeRef.current ? "stopping" : "running",
       currentTitle: chapter.title,
+      currentChapterIndex: chapter.index,
       chapterStartedAt: Date.now(),
       inputTokens: activity.inputTokens + estimateTokens(requestPayload),
       logName: `${chapter.id}.json`,
@@ -634,7 +889,14 @@ export function NovelWorkbench() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(requestPayload),
     })
-    const data = (await response.json()) as AiResponse
+    const data = (await response.json()) as AiResponse & AiErrorResponse
+    if (!response.ok) {
+      throw new Error(data.error || `${chapter.title} 搜刮失败，本章结果未保存`)
+    }
+    if (data.mode !== "chapterAnalyze" || !data.memory) {
+      throw new Error(`${chapter.title} 搜刮结果异常，本章结果未保存`)
+    }
+
     setAnalysisActivity((activity) => ({
       ...activity,
       outputTokens: activity.outputTokens + estimateTokens(data),
@@ -658,6 +920,9 @@ export function NovelWorkbench() {
     }
     const nextStopping = !shouldStopAnalyzeRef.current
     shouldStopAnalyzeRef.current = nextStopping
+    if (nextStopping) {
+      retryNowRef.current?.()
+    }
     setIsAnalyzeStopping(nextStopping)
     setAnalysisActivity((activity) => ({
       ...activity,
@@ -678,6 +943,7 @@ export function NovelWorkbench() {
     setAnalysisActivity({
       status: "running",
       currentTitle: "准备续写",
+      currentChapterIndex: 0,
       startedAt: Date.now(),
       chapterStartedAt: Date.now(),
       inputTokens: 0,
@@ -703,6 +969,7 @@ export function NovelWorkbench() {
           ...activity,
           status: "running",
           currentTitle: `搜刮：${writtenChapter.title}`,
+          currentChapterIndex: writtenChapter.index,
           chapterStartedAt: Date.now(),
           lastHighlights: [],
           logName: `${writtenChapter.id}.json`,
@@ -740,6 +1007,7 @@ export function NovelWorkbench() {
       ...activity,
       status: "running",
       currentTitle: `续写 ${chapterNumber}/${total}：${writingChapter.title}`,
+      currentChapterIndex: writingChapter.index,
       chapterStartedAt: Date.now(),
       lastHighlights: [],
       logName: "",
@@ -778,6 +1046,10 @@ export function NovelWorkbench() {
         body: JSON.stringify(requestPayload),
       })
 
+      if (!response.ok) {
+        const message = await readResponseError(response)
+        throw new Error(message || "AI 续写失败")
+      }
       if (!response.body) {
         throw new Error("empty stream")
       }
@@ -801,13 +1073,7 @@ export function NovelWorkbench() {
           if (!line.trim()) {
             continue
           }
-          const event = JSON.parse(line) as {
-            type: "title" | "delta" | "done"
-            title?: string
-            content?: string
-            draft?: { title: string; content: string }
-            note?: string
-          }
+          const event = parseStreamEvent(line)
 
           if (event.type === "title" && event.title) {
             title = event.title
@@ -935,6 +1201,11 @@ export function NovelWorkbench() {
     saveSettingsLater(next)
   }
 
+  function updateWorkspaceSettings(next: WorkspaceSettings) {
+    setWorkspaceSettings(next)
+    saveWorkspaceSettingsLater(next)
+  }
+
   function updateAndQueueSave(patch: Partial<NovelProject>) {
     if (!project) {
       return
@@ -942,6 +1213,23 @@ export function NovelWorkbench() {
     const next = { ...project, ...patch, updatedAt: new Date().toISOString() }
     updateProject(patch)
     saveDraftLater(next)
+  }
+
+  function removeMemoryItem(key: keyof Memory, index: number) {
+    if (!project || key === "summary" || key === "characters") {
+      return
+    }
+
+    const currentItems = project.memory[key]
+    if (!Array.isArray(currentItems)) {
+      return
+    }
+
+    const nextMemory = {
+      ...project.memory,
+      [key]: currentItems.filter((_, itemIndex) => itemIndex !== index),
+    }
+    updateAndQueueSave({ memory: nextMemory })
   }
 
   function selectChapter(activeChapterId: string) {
@@ -1164,10 +1452,14 @@ export function NovelWorkbench() {
             <ProjectPanel
               project={project!}
               activeChapterId={project!.activeChapterId}
+              selectedChapterIds={selectedChapterIds}
               order={chapterOrder}
               activeTab={mainTab}
-              isChapterSelectDisabled={isWriting}
+              isChapterSelectDisabled={isWriting || isUploading}
+              isUploading={isUploading}
               onSelect={selectChapter}
+              onSelectionChange={setSelectedChapterIds}
+              onUploadChapters={(chapterIds) => void uploadChapters(chapterIds)}
               onOrderChange={setChapterOrder}
               onOpenWorkspace={() => void openProjectWorkspace()}
               onOpenSettings={() => setMainTab("settings")}
@@ -1198,19 +1490,19 @@ export function NovelWorkbench() {
             {mainTab === "ai" ? (
               <AiPanel
                 project={project!}
-                settings={settings}
+                settings={workspaceSettings}
                 isAnalyzing={isAnalyzing}
                 isAnalyzeStopping={isAnalyzeStopping}
                 isWriting={isWriting}
                 analysisProgress={analysisProgress}
                 analysisActivity={analysisActivity}
+                analysisError={analysisError}
                 canContinue={hasAnalyzedChapters}
                 onAnalyze={() => void analyzeChapters()}
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
-                onProjectOverridesChange={(aiOverrides) =>
-                  updateAndQueueSave({ aiOverrides })
-                }
+                onRetryAnalyzeNow={retryAnalyzeNow}
+                onSettingsChange={updateWorkspaceSettings}
                 onAnalyzeChapter={(chapterId) =>
                   void analyzeChapters(chapterId)
                 }
@@ -1228,6 +1520,7 @@ export function NovelWorkbench() {
                 title="大纲"
                 description="长期有效的主线、阶段目标与剧情节点"
                 items={project!.memory.outline}
+                onRemove={(index) => removeMemoryItem("outline", index)}
               />
             ) : null}
             {mainTab === "style" ? (
@@ -1235,6 +1528,7 @@ export function NovelWorkbench() {
                 title="风格"
                 description="叙事节奏、语言习惯、视角与文本特征"
                 items={project!.memory.style}
+                onRemove={(index) => removeMemoryItem("style", index)}
               />
             ) : null}
             {mainTab === "timeline" ? (
@@ -1242,18 +1536,23 @@ export function NovelWorkbench() {
                 title="时间线"
                 description="事件顺序、角色状态变化与关键节点"
                 items={project!.memory.timeline}
+                onRemove={(index) => removeMemoryItem("timeline", index)}
               />
             ) : null}
             {mainTab === "unresolved" ? (
               <MemorySectionPanel
-                title="伏笔金手指"
-                description="未解悬念、特殊能力、系统、资源与限制"
-                items={[
-                  ...project!.memory.unresolved.map((item) => `伏笔：${item}`),
-                  ...project!.memory.goldenFinger.map(
-                    (item) => `金手指：${item}`
-                  ),
-                ]}
+                title="伏笔"
+                description="未解悬念、未回收线索与后续需要呼应的剧情点"
+                items={project!.memory.unresolved}
+                onRemove={(index) => removeMemoryItem("unresolved", index)}
+              />
+            ) : null}
+            {mainTab === "goldenFinger" ? (
+              <MemorySectionPanel
+                title="金手指"
+                description="核心能力、系统、特殊资源与使用边界"
+                items={project!.memory.goldenFinger}
+                onRemove={(index) => removeMemoryItem("goldenFinger", index)}
               />
             ) : null}
             {mainTab === "worldbuilding" ? (
@@ -1261,6 +1560,7 @@ export function NovelWorkbench() {
                 title="世界观"
                 description="势力、地点、规则、背景与运行逻辑"
                 items={project!.memory.worldbuilding}
+                onRemove={(index) => removeMemoryItem("worldbuilding", index)}
               />
             ) : null}
             {mainTab === "constraints" ? (
@@ -1268,6 +1568,7 @@ export function NovelWorkbench() {
                 title="约束"
                 description="续写必须遵守的边界、禁忌与一致性规则"
                 items={project!.memory.constraints}
+                onRemove={(index) => removeMemoryItem("constraints", index)}
               />
             ) : null}
           </ResizablePanel>
@@ -1454,9 +1755,44 @@ function areAllPanelsVisible(visibility: PanelVisibility) {
   return visibility.chapters && visibility.editor && visibility.memory
 }
 
+function sortChapterIds(project: NovelProject, chapterIds: string[]) {
+  const selectedIds = new Set(chapterIds)
+  return project.chapters
+    .filter((chapter) => selectedIds.has(chapter.id))
+    .map((chapter) => chapter.id)
+}
+
 function estimateTokens(value: unknown) {
   const text = typeof value === "string" ? value : JSON.stringify(value)
   return Math.max(0, Math.ceil((text?.length ?? 0) / 1.8))
+}
+
+async function readResponseError(response: Response) {
+  const text = await response.text()
+  if (!text.trim()) {
+    return ""
+  }
+
+  try {
+    const data = JSON.parse(text) as { error?: string; message?: string }
+    return data.error || data.message || text.slice(0, 200)
+  } catch {
+    return text.slice(0, 200)
+  }
+}
+
+function parseStreamEvent(line: string) {
+  try {
+    return JSON.parse(line) as {
+      type: "title" | "delta" | "done"
+      title?: string
+      content?: string
+      draft?: { title: string; content: string }
+      note?: string
+    }
+  } catch {
+    throw new Error(`AI 流式返回非 JSON：${line.slice(0, 120)}`)
+  }
 }
 
 function formatElapsed(startedAt: number, now: number) {
@@ -1575,30 +1911,128 @@ function WorkspaceDetailPanel({
 function ProjectPanel({
   project,
   activeChapterId,
+  selectedChapterIds,
   order,
   activeTab,
   isChapterSelectDisabled,
+  isUploading,
   onSelect,
+  onSelectionChange,
+  onUploadChapters,
   onOrderChange,
   onOpenWorkspace,
   onOpenSettings,
 }: {
   project: NovelProject
   activeChapterId: string
+  selectedChapterIds: string[]
   order: "asc" | "desc"
   activeTab: MainTab
   isChapterSelectDisabled: boolean
+  isUploading: boolean
   onSelect: (chapterId: string) => void
+  onSelectionChange: (chapterIds: string[]) => void
+  onUploadChapters: (chapterIds: string[]) => void
   onOrderChange: (order: "asc" | "desc") => void
   onOpenWorkspace: () => void
   onOpenSettings: () => void
 }) {
+  const [menu, setMenu] = useState<{
+    x: number
+    y: number
+    chapterId: string
+  } | null>(null)
   const wordCount = project.chapters.reduce(
     (sum, chapter) => sum + chapter.wordCount,
     0
   )
   const chapters =
     order === "asc" ? project.chapters : [...project.chapters].reverse()
+  const selectedIds = new Set(selectedChapterIds)
+  const sourceChapterCount =
+    project.sourceChapterCount ?? project.chapters.length
+
+  useEffect(() => {
+    if (!menu) {
+      return
+    }
+
+    function closeMenu() {
+      setMenu(null)
+    }
+
+    window.addEventListener("click", closeMenu)
+    window.addEventListener("keydown", closeMenu)
+
+    return () => {
+      window.removeEventListener("click", closeMenu)
+      window.removeEventListener("keydown", closeMenu)
+    }
+  }, [menu])
+
+  function selectChapterItem(
+    chapterId: string,
+    event: MouseEvent<HTMLButtonElement>
+  ) {
+    if (event.shiftKey && selectedChapterIds.length > 0) {
+      onSelectionChange(selectChapterRange(chapterId))
+      onSelect(chapterId)
+      return
+    }
+
+    if (event.metaKey || event.ctrlKey) {
+      const next = selectedIds.has(chapterId)
+        ? selectedChapterIds.filter((id) => id !== chapterId)
+        : [...selectedChapterIds, chapterId]
+      onSelectionChange(sortChapterIds(project, next))
+      onSelect(chapterId)
+      return
+    }
+
+    onSelectionChange([chapterId])
+    onSelect(chapterId)
+  }
+
+  function selectChapterRange(chapterId: string) {
+    const anchorId = selectedChapterIds.at(-1) ?? activeChapterId
+    const start = project.chapters.findIndex(
+      (chapter) => chapter.id === anchorId
+    )
+    const end = project.chapters.findIndex(
+      (chapter) => chapter.id === chapterId
+    )
+    if (start < 0 || end < 0) {
+      return [chapterId]
+    }
+
+    const [from, to] = start < end ? [start, end] : [end, start]
+    return project.chapters.slice(from, to + 1).map((chapter) => chapter.id)
+  }
+
+  function openChapterMenu(
+    chapterId: string,
+    event: MouseEvent<HTMLButtonElement>
+  ) {
+    event.preventDefault()
+    if (!selectedIds.has(chapterId)) {
+      onSelectionChange([chapterId])
+      onSelect(chapterId)
+    }
+
+    setMenu({ x: event.clientX, y: event.clientY, chapterId })
+  }
+
+  function uploadSelected() {
+    if (!menu) {
+      return
+    }
+
+    const chapterIds = selectedIds.has(menu.chapterId)
+      ? selectedChapterIds
+      : [menu.chapterId]
+    setMenu(null)
+    onUploadChapters(sortChapterIds(project, chapterIds))
+  }
 
   return (
     <aside className="flex h-full flex-col">
@@ -1646,19 +2080,65 @@ function ProjectPanel({
           </Button>
         </div>
         <div className="flex flex-col gap-1 p-2">
-          {chapters.map((chapter) => (
-            <Button
-              key={chapter.id}
-              variant={chapter.id === activeChapterId ? "secondary" : "ghost"}
-              className="justify-start"
-              disabled={isChapterSelectDisabled}
-              onClick={() => onSelect(chapter.id)}
-            >
-              <span className="truncate">{chapter.title}</span>
-            </Button>
-          ))}
+          {chapters.map((chapter) => {
+            const isContinuedChapter = chapter.index > sourceChapterCount
+            return (
+              <Button
+                key={chapter.id}
+                variant={
+                  selectedIds.has(chapter.id) || chapter.id === activeChapterId
+                    ? "secondary"
+                    : "ghost"
+                }
+                className="justify-start"
+                disabled={isChapterSelectDisabled}
+                onClick={(event) => selectChapterItem(chapter.id, event)}
+                onContextMenu={(event) => openChapterMenu(chapter.id, event)}
+              >
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {chapter.title}
+                </span>
+                <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
+                  {isContinuedChapter ? (
+                    <SparklesIcon
+                      aria-label="续写章节"
+                      className="size-3.5 text-primary"
+                    />
+                  ) : null}
+                  {chapter.uploadedAt ? (
+                    <CheckCircle2Icon
+                      aria-label="已上传"
+                      className="size-3.5 text-emerald-600"
+                    />
+                  ) : null}
+                </span>
+              </Button>
+            )
+          })}
         </div>
       </ScrollArea>
+      {menu ? (
+        <div
+          className="fixed z-50 min-w-32 rounded-lg border bg-popover p-1 shadow-md"
+          style={{ left: menu.x, top: menu.y }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+            disabled={isUploading}
+            onClick={uploadSelected}
+          >
+            {isUploading ? (
+              <Loader2Icon data-icon="inline-start" />
+            ) : (
+              <UploadIcon data-icon="inline-start" />
+            )}
+            上传
+          </Button>
+        </div>
+      ) : null}
       <div className="border-t p-2">
         <Button
           variant={activeTab === "settings" ? "secondary" : "ghost"}
@@ -1704,29 +2184,35 @@ function AiPanel({
   isWriting,
   analysisProgress,
   analysisActivity,
+  analysisError,
   canContinue,
   onAnalyze,
   onPauseAnalyze,
   onContinue,
-  onProjectOverridesChange,
+  onRetryAnalyzeNow,
+  onSettingsChange,
   onAnalyzeChapter,
 }: {
   project: NovelProject
-  settings: AppSettings
+  settings: WorkspaceSettings
   isAnalyzing: boolean
   isAnalyzeStopping: boolean
   isWriting: boolean
   analysisProgress: { done: number; total: number }
   analysisActivity: AnalysisActivity
+  analysisError: AnalysisError | null
   canContinue: boolean
   onAnalyze: () => void
   onPauseAnalyze: () => void
   onContinue: () => void
-  onProjectOverridesChange: (overrides?: ProjectAiOverrides) => void
+  onRetryAnalyzeNow: () => void
+  onSettingsChange: (settings: WorkspaceSettings) => void
   onAnalyzeChapter: (chapterId: string) => void
 }) {
   const [showWritingSettings, setShowWritingSettings] = useState(false)
   const [showPromptSettings, setShowPromptSettings] = useState(false)
+  const [showUploadSettings, setShowUploadSettings] = useState(false)
+  const [showUploadKey, setShowUploadKey] = useState(false)
   const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
   const analyzedChapterIds = new Set(project.memory.analyzedChapterIds)
   const pendingChapters = sourceChapters.filter(
@@ -1740,37 +2226,9 @@ function AiPanel({
   )
     ? selectedChapterId
     : pendingChapters[0]?.id || ""
-  const overrides = project.aiOverrides ?? {}
-  const effectiveTargetWords = overrides.targetWords ?? settings.targetWords
-  const effectiveRecentChapterCount =
-    overrides.recentChapterCount ?? settings.recentChapterCount
-  const effectiveContinueChapterCount =
-    overrides.continueChapterCount ?? settings.continueChapterCount ?? 1
-
-  function updateProjectOverrides(patch: ProjectAiOverrides) {
-    const next = {
-      ...overrides,
-      ...patch,
-    }
-    const cleaned: ProjectAiOverrides = {}
-
-    if (next.continuePrompt?.trim()) {
-      cleaned.continuePrompt = next.continuePrompt
-    }
-    if (next.targetWords && next.targetWords > 0) {
-      cleaned.targetWords = next.targetWords
-    }
-    if (next.recentChapterCount && next.recentChapterCount > 0) {
-      cleaned.recentChapterCount = next.recentChapterCount
-    }
-    if (next.continueChapterCount && next.continueChapterCount > 0) {
-      cleaned.continueChapterCount = next.continueChapterCount
-    }
-
-    onProjectOverridesChange(
-      Object.keys(cleaned).length > 0 ? cleaned : undefined
-    )
-  }
+  const effectiveTargetWords = settings.targetWords
+  const effectiveRecentChapterCount = settings.recentChapterCount
+  const effectiveContinueChapterCount = settings.continueChapterCount
 
   return (
     <aside className="flex h-full flex-col">
@@ -1872,6 +2330,17 @@ function AiPanel({
             )}
             提示词设置
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => setShowUploadSettings((current) => !current)}
+          >
+            {showUploadSettings ? (
+              <ChevronDownIcon data-icon="inline-start" />
+            ) : (
+              <ChevronRightIcon data-icon="inline-start" />
+            )}
+            上传配置
+          </Button>
         </div>
       </div>
       <div className="min-h-0 flex-1 p-4">
@@ -1897,13 +2366,11 @@ function AiPanel({
                         id="ai-project-recent"
                         type="number"
                         min={1}
-                        placeholder={String(settings.recentChapterCount)}
-                        value={overrides.recentChapterCount ?? ""}
+                        value={settings.recentChapterCount}
                         onChange={(event) =>
-                          updateProjectOverrides({
-                            recentChapterCount: event.target.value
-                              ? Number(event.target.value)
-                              : undefined,
+                          onSettingsChange({
+                            ...settings,
+                            recentChapterCount: Number(event.target.value) || 1,
                           })
                         }
                       />
@@ -1916,13 +2383,11 @@ function AiPanel({
                         id="ai-project-target"
                         type="number"
                         min={200}
-                        placeholder={String(settings.targetWords)}
-                        value={overrides.targetWords ?? ""}
+                        value={settings.targetWords}
                         onChange={(event) =>
-                          updateProjectOverrides({
-                            targetWords: event.target.value
-                              ? Number(event.target.value)
-                              : undefined,
+                          onSettingsChange({
+                            ...settings,
+                            targetWords: Number(event.target.value) || 200,
                           })
                         }
                       />
@@ -1935,13 +2400,12 @@ function AiPanel({
                         id="ai-project-count"
                         type="number"
                         min={1}
-                        placeholder={String(settings.continueChapterCount)}
-                        value={overrides.continueChapterCount ?? ""}
+                        value={settings.continueChapterCount}
                         onChange={(event) =>
-                          updateProjectOverrides({
-                            continueChapterCount: event.target.value
-                              ? Number(event.target.value)
-                              : undefined,
+                          onSettingsChange({
+                            ...settings,
+                            continueChapterCount:
+                              Number(event.target.value) || 1,
                           })
                         }
                       />
@@ -1964,14 +2428,81 @@ function AiPanel({
                       <Textarea
                         id="ai-project-continue"
                         className="min-h-28"
-                        placeholder={settings.prompts.continue}
-                        value={overrides.continuePrompt ?? ""}
+                        value={settings.prompts.continue}
                         onChange={(event) =>
-                          updateProjectOverrides({
-                            continuePrompt: event.target.value || undefined,
+                          onSettingsChange({
+                            ...settings,
+                            prompts: {
+                              ...settings.prompts,
+                              continue: event.target.value,
+                            },
                           })
                         }
                       />
+                    </Field>
+                  </FieldGroup>
+                </CardContent>
+              </Card>
+            ) : null}
+            {showUploadSettings ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">上传配置</CardTitle>
+                  <CardDescription>章节上传接口和 X-Api-Key。</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor="ai-upload-url">上传接口</FieldLabel>
+                      <Input
+                        id="ai-upload-url"
+                        value={settings.upload.url}
+                        placeholder="https://txt.handyplus.cn/api/book/.../chapters"
+                        onChange={(event) =>
+                          onSettingsChange({
+                            ...settings,
+                            upload: {
+                              ...settings.upload,
+                              url: event.target.value,
+                            },
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="ai-upload-key">API Key</FieldLabel>
+                      <div className="flex gap-2">
+                        <Input
+                          id="ai-upload-key"
+                          type={showUploadKey ? "text" : "password"}
+                          value={settings.upload.apiKey}
+                          onChange={(event) =>
+                            onSettingsChange({
+                              ...settings,
+                              upload: {
+                                ...settings.upload,
+                                apiKey: event.target.value,
+                              },
+                            })
+                          }
+                        />
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          aria-label={
+                            showUploadKey ? "隐藏 API Key" : "显示 API Key"
+                          }
+                          onClick={() =>
+                            setShowUploadKey((current) => !current)
+                          }
+                        >
+                          {showUploadKey ? (
+                            <EyeOffIcon data-icon="inline-start" />
+                          ) : (
+                            <EyeIcon data-icon="inline-start" />
+                          )}
+                        </Button>
+                      </div>
                     </Field>
                   </FieldGroup>
                 </CardContent>
@@ -1984,7 +2515,9 @@ function AiPanel({
               isWriting={isWriting}
               progress={analysisProgress}
               activity={analysisActivity}
+              error={analysisError}
               pendingCount={pendingChapters.length}
+              onRetryNow={onRetryAnalyzeNow}
             />
           </div>
         </ScrollArea>
@@ -2000,7 +2533,9 @@ function AiRunPanel({
   isWriting,
   progress,
   activity,
+  error,
   pendingCount,
+  onRetryNow,
 }: {
   project: NovelProject
   isAnalyzing: boolean
@@ -2008,10 +2543,16 @@ function AiRunPanel({
   isWriting: boolean
   progress: { done: number; total: number }
   activity: AnalysisActivity
+  error: AnalysisError | null
   pendingCount: number
+  onRetryNow: () => void
 }) {
   const [now, setNow] = useState(Date.now())
-  const active = isAnalyzing || isWriting || activity.status === "stopping"
+  const active =
+    isAnalyzing ||
+    isWriting ||
+    activity.status === "stopping" ||
+    Boolean(error?.nextRetryAt)
   const percent = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0
@@ -2024,9 +2565,13 @@ function AiRunPanel({
         : activity.status === "done"
           ? "已完成"
           : "待命"
-  const currentTitle = isWriting
-    ? getActiveChapter(project)?.title || "新章节"
-    : activity.currentTitle || "暂无任务"
+  const currentChapterLabel = activity.currentChapterIndex
+    ? `第 ${activity.currentChapterIndex} 章`
+    : `已分析 ${project.memory.analyzedChapterIds.length} 章`
+  const retrySeconds =
+    error?.nextRetryAt && error.nextRetryAt > now
+      ? Math.ceil((error.nextRetryAt - now) / 1000)
+      : 0
 
   useEffect(() => {
     if (!active) {
@@ -2054,7 +2599,7 @@ function AiRunPanel({
               AI 运行面板
             </CardTitle>
             <CardDescription className="truncate">
-              {currentTitle}
+              {currentChapterLabel}
             </CardDescription>
           </div>
           <Badge variant={active ? "default" : "secondary"}>
@@ -2097,34 +2642,56 @@ function AiRunPanel({
             />
           </div>
 
-          {activity.logName ? (
-            <div className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-              日志：{activity.logName}
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-2">
-            <FieldTitle>最近沉淀</FieldTitle>
-            {activity.lastHighlights.length ? (
-              <div className="flex flex-col gap-2">
-                {activity.lastHighlights.map((item) => (
-                  <div
-                    key={item}
-                    className="rounded-md border bg-background p-3 text-sm motion-safe:animate-in motion-safe:fade-in"
-                  >
-                    {item}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-                开始搜刮后，这里会显示本章新增的角色、大纲、伏笔和世界观。
-              </div>
-            )}
-          </div>
+          <AnalysisErrorPanel
+            error={error}
+            retrySeconds={retrySeconds}
+            onRetryNow={onRetryNow}
+          />
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+function AnalysisErrorPanel({
+  error,
+  retrySeconds,
+  onRetryNow,
+}: {
+  error: AnalysisError | null
+  retrySeconds: number
+  onRetryNow: () => void
+}) {
+  if (!error) {
+    return null
+  }
+
+  return (
+    <Alert variant={error.skipped ? "default" : "destructive"}>
+      <AlertTitle>
+        {error.skipped
+          ? "本章已跳过"
+          : `搜刮失败 ${error.retryCount}/${error.maxRetries}`}
+      </AlertTitle>
+      <AlertDescription className="flex flex-col gap-3">
+        <span>
+          {error.chapterTitle}：{error.message}
+        </span>
+        {!error.skipped ? (
+          <span className="flex items-center justify-between gap-3">
+            <span>
+              {retrySeconds > 0
+                ? `${retrySeconds} 秒后自动重试`
+                : "正在准备重试"}
+            </span>
+            <Button variant="outline" size="sm" onClick={onRetryNow}>
+              <BotIcon data-icon="inline-start" />
+              立即重试
+            </Button>
+          </span>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -2141,10 +2708,12 @@ function MemorySectionPanel({
   title,
   description,
   items,
+  onRemove,
 }: {
   title: string
   description: string
   items: string[]
+  onRemove: (index: number) => void
 }) {
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
@@ -2153,13 +2722,21 @@ function MemorySectionPanel({
         <p className="truncate text-xs text-muted-foreground">{description}</p>
       </div>
       <div className="min-h-0 p-4">
-        <MemoryList items={items} />
+        <MemoryList items={items} onRemove={onRemove} />
       </div>
     </aside>
   )
 }
 
-function MemoryList({ items }: { items: string[] }) {
+function MemoryList({
+  items,
+  onRemove,
+}: {
+  items: string[]
+  onRemove: (index: number) => void
+}) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
+
   if (items.length === 0) {
     return (
       <Empty className="border">
@@ -2176,16 +2753,52 @@ function MemoryList({ items }: { items: string[] }) {
 
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col gap-3 py-2">
+      <div className="flex flex-wrap content-start gap-2 py-2">
         {items.map((item, index) => (
-          <Card key={`${item}-${index}`}>
-            <CardHeader>
-              <CardTitle className="text-sm">#{index + 1}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <CardDescription>{item}</CardDescription>
-            </CardContent>
-          </Card>
+          <Badge
+            key={`${item}-${index}`}
+            variant="secondary"
+            role="button"
+            tabIndex={0}
+            aria-pressed={activeIndex === index}
+            onClick={() =>
+              setActiveIndex((current) => (current === index ? null : index))
+            }
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") {
+                return
+              }
+              event.preventDefault()
+              setActiveIndex((current) => (current === index ? null : index))
+            }}
+            className="h-auto max-w-full cursor-pointer px-2 py-1 text-left text-xs leading-5 font-normal whitespace-normal"
+          >
+            <span>{item}</span>
+            {activeIndex === index ? (
+              <span
+                role="button"
+                tabIndex={0}
+                aria-label={`删除 ${item}`}
+                className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-background/80"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setActiveIndex(null)
+                  onRemove(index)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") {
+                    return
+                  }
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setActiveIndex(null)
+                  onRemove(index)
+                }}
+              >
+                <XIcon className="size-3" />
+              </span>
+            ) : null}
+          </Badge>
         ))}
       </div>
     </ScrollArea>
@@ -2822,6 +3435,8 @@ function SceneSelect({
   providers: AiProvider[]
   onChange: (value: string) => void
 }) {
+  const selectedProvider = providers.find((provider) => provider.id === value)
+
   return (
     <Field>
       <FieldLabel>{label}</FieldLabel>
@@ -2834,7 +3449,9 @@ function SceneSelect({
         }}
       >
         <SelectTrigger className="w-full">
-          <SelectValue placeholder="选择模型" />
+          <span className="flex flex-1 truncate text-left">
+            {selectedProvider?.name || "选择模型"}
+          </span>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
