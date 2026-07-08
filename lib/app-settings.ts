@@ -26,6 +26,8 @@ export type AppSettings = {
   targetWords: number
   continueChapterCount: number
   analyzeChapterBatchCount: number
+  memoryCompactChapterInterval: number
+  analyzeRetryDelaySeconds: number
 }
 
 export type WorkspaceSettings = {
@@ -34,6 +36,8 @@ export type WorkspaceSettings = {
   targetWords: number
   continueChapterCount: number
   analyzeChapterBatchCount: number
+  memoryCompactChapterInterval: number
+  analyzeRetryDelaySeconds: number
   focusCharacterIds: string[]
   upload: UploadSettings
   ui: WorkspaceUiSettings
@@ -145,6 +149,15 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
         ? settings.analyzeChapterBatchCount
         : fallback.analyzeChapterBatchCount,
+    memoryCompactChapterInterval:
+      settings.memoryCompactChapterInterval &&
+      settings.memoryCompactChapterInterval > 0
+        ? settings.memoryCompactChapterInterval
+        : fallback.memoryCompactChapterInterval,
+    analyzeRetryDelaySeconds:
+      settings.analyzeRetryDelaySeconds && settings.analyzeRetryDelaySeconds > 0
+        ? settings.analyzeRetryDelaySeconds
+        : fallback.analyzeRetryDelaySeconds,
   }
 }
 
@@ -172,6 +185,8 @@ function defaultSettings(): AppSettings {
     targetWords: 3000,
     continueChapterCount: 1,
     analyzeChapterBatchCount: 1,
+    memoryCompactChapterInterval: 5,
+    analyzeRetryDelaySeconds: 10,
   }
 }
 
@@ -197,6 +212,15 @@ export function normalizeWorkspaceSettings(
       settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
         ? settings.analyzeChapterBatchCount
         : fallback.analyzeChapterBatchCount,
+    memoryCompactChapterInterval:
+      settings.memoryCompactChapterInterval &&
+      settings.memoryCompactChapterInterval > 0
+        ? settings.memoryCompactChapterInterval
+        : fallback.memoryCompactChapterInterval,
+    analyzeRetryDelaySeconds:
+      settings.analyzeRetryDelaySeconds && settings.analyzeRetryDelaySeconds > 0
+        ? settings.analyzeRetryDelaySeconds
+        : fallback.analyzeRetryDelaySeconds,
     focusCharacterIds: settings.focusCharacterIds ?? [],
     upload: {
       url: settings.upload?.url || "",

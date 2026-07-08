@@ -13,6 +13,8 @@ const workspaceSettingsSchema = z.object({
   targetWords: z.number(),
   continueChapterCount: z.number(),
   analyzeChapterBatchCount: z.number().optional(),
+  memoryCompactChapterInterval: z.number().optional(),
+  analyzeRetryDelaySeconds: z.number().optional(),
   focusCharacterIds: z.array(z.string()).optional(),
   upload: z.object({
     url: z.string(),
