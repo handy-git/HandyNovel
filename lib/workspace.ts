@@ -8,6 +8,7 @@ import {
   normalizeProject,
   type Memory,
   type NovelProject,
+  type NovelProjectInput,
 } from "@/lib/novel"
 
 export type ProjectSummary = {
@@ -37,7 +38,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
   }
 
   const project = normalizeProject(
-    (await fs.readJson(projectPath)) as NovelProject
+    (await fs.readJson(projectPath)) as NovelProjectInput
   )
 
   return [toSummary(project, workspaceRoot)]
@@ -50,14 +51,14 @@ export async function loadProject(id: string): Promise<NovelProject | null> {
     return null
   }
   const project = normalizeProject(
-    (await fs.readJson(projectPath)) as NovelProject
+    (await fs.readJson(projectPath)) as NovelProjectInput
   )
 
   return project.id === id ? project : null
 }
 
 export async function saveProject(
-  project: NovelProject
+  project: NovelProjectInput
 ): Promise<NovelProject> {
   const workspaceRoot = await getWorkspaceRoot()
   const projectDir = workspaceRoot
@@ -172,7 +173,7 @@ async function writeSkillFiles(projectDir: string, project: NovelProject) {
       `# ${project.name} 风格技能`,
       "",
       "续写时遵守以下文本特征：",
-      ...project.memory.style.map((item) => `- ${item}`),
+      ...project.memory.style.map((item) => `- ${item.text}`),
       "",
       "约束：只延续当前项目风格，不声称模仿现实作者。",
     ].join("\n"),
@@ -196,14 +197,14 @@ async function writeSkillFiles(projectDir: string, project: NovelProject) {
       `# ${project.name} 剧情技能`,
       "",
       "主线大纲：",
-      ...project.memory.outline.map((item) => `- ${item}`),
+      ...project.memory.outline.map((item) => `- ${item.text}`),
       "",
       "未解伏笔：",
-      ...project.memory.unresolved.map((item) => `- ${item}`),
+      ...project.memory.unresolved.map((item) => `- ${item.text}`),
       "",
       "金手指与限制：",
-      ...project.memory.goldenFinger.map((item) => `- ${item}`),
-      ...project.memory.constraints.map((item) => `- ${item}`),
+      ...project.memory.goldenFinger.map((item) => `- ${item.text}`),
+      ...project.memory.constraints.map((item) => `- ${item.text}`),
     ].join("\n"),
     "utf8"
   )

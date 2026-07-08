@@ -25,17 +25,53 @@ export type CharacterProfile = {
   notes: string[]
 }
 
+export type MemoryItemStatus = "active" | "resolved" | "deprecated"
+
+export type MemoryItem = {
+  id: string
+  text: string
+  firstSeen: string
+  lastSeen: string
+  status?: MemoryItemStatus
+  importance?: number
+}
+
+export type MemoryItemInput =
+  | string
+  | (Partial<Omit<MemoryItem, "text">> & { text: string })
+
 export type Memory = {
   summary: string
-  outline: string[]
+  outline: MemoryItem[]
   characters: CharacterProfile[]
-  style: string[]
-  timeline: string[]
-  unresolved: string[]
-  goldenFinger: string[]
-  worldbuilding: string[]
-  constraints: string[]
+  style: MemoryItem[]
+  timeline: MemoryItem[]
+  unresolved: MemoryItem[]
+  goldenFinger: MemoryItem[]
+  worldbuilding: MemoryItem[]
+  constraints: MemoryItem[]
   analyzedChapterIds: string[]
+}
+
+export type MemoryInput = Partial<
+  Omit<
+    Memory,
+    | "outline"
+    | "style"
+    | "timeline"
+    | "unresolved"
+    | "goldenFinger"
+    | "worldbuilding"
+    | "constraints"
+  >
+> & {
+  outline?: MemoryItemInput[]
+  style?: MemoryItemInput[]
+  timeline?: MemoryItemInput[]
+  unresolved?: MemoryItemInput[]
+  goldenFinger?: MemoryItemInput[]
+  worldbuilding?: MemoryItemInput[]
+  constraints?: MemoryItemInput[]
 }
 
 export type Draft = {
@@ -55,6 +91,10 @@ export type NovelProject = {
   activeChapterId: string
   memory: Memory
   draft: Draft
+}
+
+export type NovelProjectInput = Omit<NovelProject, "memory"> & {
+  memory: MemoryInput
 }
 
 const titlePattern =
@@ -135,7 +175,7 @@ export function touchProject(project: NovelProject): NovelProject {
   return { ...project, updatedAt: new Date().toISOString() }
 }
 
-export function normalizeProject(project: NovelProject): NovelProject {
+export function normalizeProject(project: NovelProjectInput): NovelProject {
   return {
     ...project,
     memory: normalizeMemory(project.memory),
@@ -163,7 +203,11 @@ export function analyzeNovel(fileName: string, chapters: Chapter[]): Memory {
       const preview =
         chapter.content.match(sentencePattern)?.slice(0, 2).join("") ??
         chapter.content.slice(0, 80)
-      return `${chapter.title}：${preview || "章节内容较短，待补充摘要。"}`
+      return createMemoryItem(
+        `${chapter.title}：${preview || "章节内容较短，待补充摘要。"}`,
+        chapter.title,
+        chapter.title
+      )
     }),
     characters:
       names.length > 0
@@ -185,18 +229,60 @@ export function analyzeNovel(fileName: string, chapters: Chapter[]): Memory {
               lastSeen: lastChapter?.title ?? "",
             }),
           ],
-    style: inferStyle(sentences, sample),
+    style: inferStyle(sentences, sample).map((item) =>
+      createMemoryItem(
+        item,
+        firstChapter?.title ?? "",
+        lastChapter?.title ?? ""
+      )
+    ),
     timeline: chapters
       .slice(-6)
-      .map((chapter) => `${chapter.title}：最近剧情节点。`),
+      .map((chapter) =>
+        createMemoryItem(
+          `${chapter.title}：最近剧情节点。`,
+          chapter.title,
+          chapter.title
+        )
+      ),
     unresolved: [
-      "主线目标需要在续写前确认。",
-      "角色当前状态建议在生成后人工校对。",
-      "伏笔与限制条件可在右侧记忆卡中补充。",
+      createMemoryItem(
+        "主线目标需要在续写前确认。",
+        "",
+        lastChapter?.title ?? ""
+      ),
+      createMemoryItem(
+        "角色当前状态建议在生成后人工校对。",
+        "",
+        lastChapter?.title ?? ""
+      ),
+      createMemoryItem(
+        "伏笔与限制条件可在右侧记忆卡中补充。",
+        "",
+        lastChapter?.title ?? ""
+      ),
     ],
-    goldenFinger: ["核心能力、系统或特殊资源待分析。"],
-    worldbuilding: ["世界规则、组织势力、地点结构待分析。"],
-    constraints: ["续写不得突然引入未铺垫的新设定。"],
+    goldenFinger: [
+      createMemoryItem(
+        "核心能力、系统或特殊资源待分析。",
+        "",
+        lastChapter?.title ?? ""
+      ),
+    ],
+    worldbuilding: [
+      createMemoryItem(
+        "世界规则、组织势力、地点结构待分析。",
+        "",
+        lastChapter?.title ?? ""
+      ),
+    ],
+    constraints: [
+      createMemoryItem(
+        "续写不得突然引入未铺垫的新设定。",
+        "",
+        lastChapter?.title ?? ""
+      ),
+    ],
     analyzedChapterIds: [],
   }
 }
@@ -225,39 +311,43 @@ export function getActiveChapter(project: NovelProject) {
   )
 }
 
-export function mergeMemory(base: Memory, incoming: Partial<Memory>): Memory {
+export function mergeMemory(base: Memory, incoming: MemoryInput): Memory {
   const normalizedBase = normalizeMemory(base)
   const normalizedIncoming = normalizeMemory({ ...normalizedBase, ...incoming })
 
   return {
     summary: incoming.summary?.trim() || normalizedBase.summary,
-    outline: mergeList(normalizedBase.outline, normalizedIncoming.outline, 80),
+    outline: mergeMemoryItems(
+      normalizedBase.outline,
+      normalizedIncoming.outline,
+      80
+    ),
     characters: mergeCharacters(
       normalizedBase.characters,
       normalizedIncoming.characters
     ),
-    style: mergeList(normalizedBase.style, normalizedIncoming.style, 40),
-    timeline: mergeList(
+    style: mergeMemoryItems(normalizedBase.style, normalizedIncoming.style, 40),
+    timeline: mergeMemoryItems(
       normalizedBase.timeline,
       normalizedIncoming.timeline,
       80
     ),
-    unresolved: mergeList(
+    unresolved: mergeMemoryItems(
       normalizedBase.unresolved,
       normalizedIncoming.unresolved,
       80
     ),
-    goldenFinger: mergeList(
+    goldenFinger: mergeMemoryItems(
       normalizedBase.goldenFinger,
       normalizedIncoming.goldenFinger,
       60
     ),
-    worldbuilding: mergeList(
+    worldbuilding: mergeMemoryItems(
       normalizedBase.worldbuilding,
       normalizedIncoming.worldbuilding,
       60
     ),
-    constraints: mergeList(
+    constraints: mergeMemoryItems(
       normalizedBase.constraints,
       normalizedIncoming.constraints,
       60
@@ -375,19 +465,19 @@ function splitByLength(text: string): Chapter[] {
   return chapters
 }
 
-function normalizeMemory(memory: Partial<Memory>): Memory {
+function normalizeMemory(memory: MemoryInput): Memory {
   return {
     summary: memory.summary ?? "",
-    outline: memory.outline ?? [],
+    outline: normalizeMemoryItems(memory.outline),
     characters: (memory.characters ?? []).map((character) =>
       createCharacterProfile(character)
     ),
-    style: memory.style ?? [],
-    timeline: memory.timeline ?? [],
-    unresolved: memory.unresolved ?? [],
-    goldenFinger: memory.goldenFinger ?? [],
-    worldbuilding: memory.worldbuilding ?? [],
-    constraints: memory.constraints ?? [],
+    style: normalizeMemoryItems(memory.style),
+    timeline: normalizeMemoryItems(memory.timeline),
+    unresolved: normalizeMemoryItems(memory.unresolved),
+    goldenFinger: normalizeMemoryItems(memory.goldenFinger),
+    worldbuilding: normalizeMemoryItems(memory.worldbuilding),
+    constraints: normalizeMemoryItems(memory.constraints),
     analyzedChapterIds: memory.analyzedChapterIds ?? [],
   }
 }
@@ -467,6 +557,80 @@ function mergeList(base: string[], incoming: string[], limit: number) {
   }
 
   return list
+}
+
+function normalizeMemoryItems(items?: MemoryItemInput[]) {
+  return (items ?? [])
+    .map((item) =>
+      typeof item === "string"
+        ? createMemoryItem(item, "", "")
+        : createMemoryItem(item)
+    )
+    .filter((item) => item.text)
+}
+
+function createMemoryItem(item: Exclude<MemoryItemInput, string>): MemoryItem
+function createMemoryItem(
+  text: string,
+  firstSeen?: string,
+  lastSeen?: string
+): MemoryItem
+function createMemoryItem(
+  item: MemoryItemInput,
+  firstSeen = "",
+  lastSeen = ""
+): MemoryItem {
+  if (typeof item === "string") {
+    const text = item.trim()
+    return {
+      id: createStableId(text) || `记忆${Date.now()}`,
+      text,
+      firstSeen,
+      lastSeen,
+      status: "active",
+      importance: 3,
+    }
+  }
+
+  const text = item.text.trim()
+  return {
+    id: item.id || createStableId(text) || `记忆${Date.now()}`,
+    text,
+    firstSeen: item.firstSeen ?? "",
+    lastSeen: item.lastSeen ?? item.firstSeen ?? "",
+    status: item.status ?? "active",
+    importance: item.importance ?? 3,
+  }
+}
+
+function mergeMemoryItems(
+  base: MemoryItem[],
+  incoming: MemoryItem[],
+  limit: number
+) {
+  const map = new Map<string, MemoryItem>()
+
+  for (const item of base) {
+    map.set(item.text, createMemoryItem(item))
+  }
+  for (const item of incoming) {
+    const next = createMemoryItem(item)
+    const current = map.get(next.text)
+    map.set(
+      next.text,
+      current
+        ? {
+            ...current,
+            ...next,
+            firstSeen: current.firstSeen || next.firstSeen,
+            lastSeen: next.lastSeen || current.lastSeen,
+            importance: Math.max(current.importance ?? 3, next.importance ?? 3),
+          }
+        : next
+    )
+  }
+
+  return [...map.values()].slice(0, limit)
 }
 
 function createStableId(value: string) {

@@ -4,9 +4,21 @@ import { NextResponse } from "next/server"
 import path from "node:path"
 import fs from "fs-extra"
 
-import { createProject } from "@/lib/novel"
+import { createProject, type NovelProjectInput } from "@/lib/novel"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import { listProjects, saveProject } from "@/lib/workspace"
+
+const memoryItemSchema = z.union([
+  z.string(),
+  z.object({
+    id: z.string().optional(),
+    text: z.string(),
+    firstSeen: z.string().optional(),
+    lastSeen: z.string().optional(),
+    status: z.enum(["active", "resolved", "deprecated"]).optional(),
+    importance: z.number().optional(),
+  }),
+])
 
 const projectSchema = z.object({
   id: z.string(),
@@ -29,7 +41,7 @@ const projectSchema = z.object({
   activeChapterId: z.string(),
   memory: z.object({
     summary: z.string(),
-    outline: z.array(z.string()),
+    outline: z.array(memoryItemSchema),
     characters: z.array(
       z.object({
         id: z.string(),
@@ -49,12 +61,12 @@ const projectSchema = z.object({
         notes: z.array(z.string()),
       })
     ),
-    style: z.array(z.string()),
-    timeline: z.array(z.string()),
-    unresolved: z.array(z.string()),
-    goldenFinger: z.array(z.string()),
-    worldbuilding: z.array(z.string()),
-    constraints: z.array(z.string()),
+    style: z.array(memoryItemSchema),
+    timeline: z.array(memoryItemSchema),
+    unresolved: z.array(memoryItemSchema),
+    goldenFinger: z.array(memoryItemSchema),
+    worldbuilding: z.array(memoryItemSchema),
+    constraints: z.array(memoryItemSchema),
     analyzedChapterIds: z.array(z.string()),
   }),
   draft: z.object({
@@ -107,7 +119,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid project" }, { status: 400 })
   }
 
-  const project = await saveProject(parsed.data)
+  const project = await saveProject(parsed.data as NovelProjectInput)
   return NextResponse.json({ project })
 }
 

@@ -3,7 +3,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
-import type { Draft, NovelProject } from "@/lib/novel"
+import { normalizeProject, type Draft, type NovelProject } from "@/lib/novel"
 
 type NovelState = {
   project: NovelProject | null
@@ -20,10 +20,13 @@ export const useNovelStore = create<NovelState>()(
     (set) => ({
       project: null,
       activeMemory: "outline",
-      setProject: (project) => set({ project }),
+      setProject: (project) =>
+        set({ project: project ? normalizeProject(project) : null }),
       updateProject: (patch) =>
         set((state) => ({
-          project: state.project ? { ...state.project, ...patch } : null,
+          project: state.project
+            ? normalizeProject({ ...state.project, ...patch })
+            : null,
         })),
       updateDraft: (draft) =>
         set((state) => ({

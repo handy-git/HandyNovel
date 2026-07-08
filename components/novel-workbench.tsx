@@ -54,6 +54,7 @@ import {
   updateChapterContent,
   type CharacterProfile,
   type Memory,
+  type MemoryItem,
   type NovelProject,
 } from "@/lib/novel"
 import { useNovelStore } from "@/lib/novel-store"
@@ -119,10 +120,12 @@ type ProjectSummary = {
 }
 
 type AiResponse = {
-  mode: "chapterAnalyze" | "continue"
+  mode: "chapterAnalyze" | "continue" | "memoryCompact"
   memory?: Memory
   draft?: { title: string; content: string }
   note?: string
+  agents?: Array<{ id: string; label: string; elapsedMs: number }>
+  agentResults?: ChapterAgentResults
 }
 
 type AiErrorResponse = {
@@ -172,9 +175,25 @@ type AnalysisActivity = {
   inputTokens: number
   outputTokens: number
   runStats: AnalysisRunStats
+  agents: AnalysisAgentStatus[]
   lastHighlights: string[]
   logName: string
 }
+
+type AnalysisAgentStatus = {
+  id: string
+  label: string
+  description: string
+  status: "idle" | "running" | "done" | "error"
+  startedAt: number
+  finishedAt: number
+  elapsedMs: number
+  detail: string
+  result?: unknown
+}
+
+type ChapterAgentKey = "plot" | "characters" | "settingStyle"
+type ChapterAgentResults = Partial<Record<ChapterAgentKey, unknown>>
 
 type AnalysisRunStats = {
   count: number
@@ -205,6 +224,15 @@ type CharacterTextKey =
   | "lastSeen"
 
 type CharacterListKey = "aliases" | "relationships" | "abilities" | "notes"
+
+type MemoryItemKey =
+  | "outline"
+  | "style"
+  | "timeline"
+  | "unresolved"
+  | "goldenFinger"
+  | "worldbuilding"
+  | "constraints"
 
 const defaultPanelLayout: PanelLayout = {
   chapters: 20,
@@ -289,6 +317,7 @@ export function NovelWorkbench() {
     defaultWorkspaceSettings
   )
   const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [isCompacting, setIsCompacting] = useState(false)
   const [isAnalyzeStopping, setIsAnalyzeStopping] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState({
     done: 0,
@@ -303,12 +332,14 @@ export function NovelWorkbench() {
     inputTokens: 0,
     outputTokens: 0,
     runStats: createEmptyRunStats(),
+    agents: [],
     lastHighlights: [],
     logName: "",
   })
   const [analysisError, setAnalysisError] = useState<AnalysisError | null>(null)
   const shouldStopAnalyzeRef = useRef(false)
   const retryNowRef = useRef<(() => void) | null>(null)
+  const chapterAgentResultsRef = useRef<ChapterAgentResults>({})
   const [isWriting, setIsWriting] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -773,6 +804,7 @@ export function NovelWorkbench() {
       inputTokens: 0,
       outputTokens: 0,
       runStats: createEmptyRunStats(),
+      agents: [],
       lastHighlights: [],
       logName: "",
     })
@@ -781,6 +813,9 @@ export function NovelWorkbench() {
 
     try {
       for (const [index, chapter] of pending.entries()) {
+        const wasAnalyzed = current.memory.analyzedChapterIds.includes(
+          chapter.id
+        )
         const nextProject = await analyzeChapterWithRetry(
           current,
           chapter,
@@ -789,6 +824,13 @@ export function NovelWorkbench() {
         )
         if (nextProject) {
           current = nextProject
+          if (
+            !wasAnalyzed &&
+            current.memory.analyzedChapterIds.length > 0 &&
+            current.memory.analyzedChapterIds.length % 5 === 0
+          ) {
+            current = await compactMemoryAndSave(current, "auto")
+          }
         } else if (!shouldStopAnalyzeRef.current) {
           hasSkippedChapter = true
         }
@@ -904,8 +946,17 @@ export function NovelWorkbench() {
     current: NovelProject,
     chapter: NovelProject["chapters"][number]
   ) {
+    const failedAgents = getFailedAgentIds(analysisActivity.agents)
+    const retryingAgents =
+      failedAgents.length > 0 &&
+      Object.keys(chapterAgentResultsRef.current).length > 0
+        ? failedAgents
+        : undefined
     const requestPayload = {
       mode: "chapterAnalyze",
+      stream: true,
+      agents: retryingAgents,
+      agentResults: retryingAgents ? chapterAgentResultsRef.current : undefined,
       project: {
         id: current.id,
         name: current.name,
@@ -922,25 +973,40 @@ export function NovelWorkbench() {
       currentChapterIndex: chapter.index,
       chapterStartedAt: startedAt,
       inputTokens: activity.inputTokens + inputTokens,
+      agents: retryingAgents
+        ? markAgentsRetrying(activity.agents, retryingAgents)
+        : [],
       logName: `${chapter.id}.json`,
     }))
+    if (!retryingAgents) {
+      chapterAgentResultsRef.current = {}
+    }
 
     const response = await fetch("/api/ai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(requestPayload),
     })
-    const data = (await response.json()) as AiResponse & AiErrorResponse
     if (!response.ok) {
+      const message = await readResponseError(response)
       throw new Error(
         cleanChapterError(
-          data.error || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
+          message || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
           chapter
         )
       )
     }
+    if (!response.body) {
+      throw new Error(
+        `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
+      )
+    }
+
+    const data = await readAnalyzeStream(response, chapter)
     if (data.mode !== "chapterAnalyze" || !data.memory) {
-      throw new Error(`${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`)
+      throw new Error(
+        `${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`
+      )
     }
 
     const outputTokens = estimateTokens(data)
@@ -964,6 +1030,353 @@ export function NovelWorkbench() {
     })
 
     return saveProject({ ...current, memory }, false)
+  }
+
+  async function readAnalyzeStream(
+    response: Response,
+    chapter: NovelProject["chapters"][number]
+  ) {
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    let finalData: AiResponse | null = null
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+
+      for (const line of lines) {
+        if (!line.trim()) {
+          continue
+        }
+        const event = parseAnalyzeEvent(line)
+
+        if (event.type === "agentStart") {
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            agents: upsertAgentStatus(activity.agents, {
+              id: event.agent ?? "",
+              label: event.label ?? "Agent",
+              description: event.description ?? "",
+              status: "running",
+              startedAt: Date.now(),
+              finishedAt: 0,
+              elapsedMs: 0,
+              detail: "运行中",
+            }),
+          }))
+        }
+        if (event.type === "agentDone") {
+          if (event.agent && isChapterAgentKey(event.agent)) {
+            chapterAgentResultsRef.current = {
+              ...chapterAgentResultsRef.current,
+              [event.agent]: event.result,
+            }
+          }
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            agents: upsertAgentStatus(activity.agents, {
+              id: event.agent ?? "",
+              label: event.label ?? "Agent",
+              description:
+                activity.agents.find((agent) => agent.id === event.agent)
+                  ?.description ?? "",
+              status: "done",
+              startedAt:
+                activity.agents.find((agent) => agent.id === event.agent)
+                  ?.startedAt ?? 0,
+              finishedAt: Date.now(),
+              elapsedMs: event.elapsedMs ?? 0,
+              detail: getAgentDetail(event.result),
+              result: event.result,
+            }),
+          }))
+        }
+        if (event.type === "agentError") {
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            agents: upsertAgentStatus(activity.agents, {
+              id: event.agent ?? "",
+              label: event.label ?? "Agent",
+              description:
+                activity.agents.find((agent) => agent.id === event.agent)
+                  ?.description ?? "",
+              status: "error",
+              startedAt:
+                activity.agents.find((agent) => agent.id === event.agent)
+                  ?.startedAt ?? 0,
+              finishedAt: Date.now(),
+              elapsedMs: 0,
+              detail: event.error ?? "执行失败",
+            }),
+          }))
+        }
+        if (event.type === "error") {
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            agents: activity.agents.map((agent) =>
+              agent.status === "running"
+                ? {
+                    ...agent,
+                    status: "error",
+                    finishedAt: Date.now(),
+                    detail: event.error ?? "执行失败",
+                  }
+                : agent
+            ),
+          }))
+          throw new Error(
+            cleanChapterError(
+              event.error || "本章搜刮失败，结果未保存",
+              chapter
+            )
+          )
+        }
+        if (event.type === "done") {
+          finalData = {
+            ...(event as AiResponse),
+            agentResults: chapterAgentResultsRef.current,
+          }
+        }
+      }
+    }
+
+    if (!finalData) {
+      throw new Error(
+        `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
+      )
+    }
+
+    return finalData
+  }
+
+  async function compactMemoryManually() {
+    if (!project || isAnalyzing || isWriting || isCompacting) {
+      return
+    }
+
+    const saved = await compactMemoryAndSave(project, "manual")
+    setProject(saved)
+  }
+
+  async function retryAgent(agentId: string) {
+    if (
+      !project ||
+      isAnalyzing ||
+      isWriting ||
+      isCompacting ||
+      !isChapterAgentKey(agentId)
+    ) {
+      return
+    }
+
+    const chapter = project.chapters.find(
+      (item) => item.index === analysisActivity.currentChapterIndex
+    )
+    if (!chapter) {
+      toast.error("没有可重试的章节")
+      return
+    }
+
+    const requestPayload = {
+      mode: "chapterAnalyze",
+      stream: true,
+      agents: [agentId],
+      agentResults: chapterAgentResultsRef.current,
+      project: {
+        id: project.id,
+        name: project.name,
+        memory: project.memory,
+        chapter,
+      },
+    }
+    const startedAt = Date.now()
+    const inputTokens = estimateTokens(requestPayload)
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      status: "running",
+      chapterStartedAt: startedAt,
+      inputTokens: activity.inputTokens + inputTokens,
+      agents: markAgentsRetrying(activity.agents, [agentId]),
+    }))
+
+    try {
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+      })
+      if (!response.ok) {
+        throw new Error((await readResponseError(response)) || "Agent 重试失败")
+      }
+      if (!response.body) {
+        throw new Error("Agent 重试结果为空")
+      }
+
+      const data = await readAnalyzeStream(response, chapter)
+      if (data.mode !== "chapterAnalyze" || !data.memory) {
+        throw new Error("Agent 重试结果异常")
+      }
+
+      const outputTokens = estimateTokens(data)
+      const memory = mergeMemory(project.memory, {
+        ...data.memory,
+        analyzedChapterIds: [
+          ...(data.memory?.analyzedChapterIds ?? []),
+          chapter.id,
+        ],
+      })
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        status: "done",
+        outputTokens: activity.outputTokens + outputTokens,
+        runStats: addRunStat(
+          activity.runStats,
+          inputTokens + outputTokens,
+          Date.now() - startedAt
+        ),
+        agents: activity.agents.map((agent) =>
+          agent.id === agentId
+            ? {
+                ...agent,
+                status: "done",
+                finishedAt: Date.now(),
+                elapsedMs: Date.now() - startedAt,
+                detail: getAgentDetail(chapterAgentResultsRef.current[agentId]),
+                result: chapterAgentResultsRef.current[agentId],
+              }
+            : agent
+        ),
+        lastHighlights: collectMemoryHighlights(memory),
+      }))
+      await saveProject({ ...project, memory }, false)
+      toast.success("Agent 重试完成")
+    } catch (error) {
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        status: "done",
+        agents: upsertAgentStatus(activity.agents, {
+          id: agentId,
+          label:
+            activity.agents.find((agent) => agent.id === agentId)?.label ??
+            "Agent",
+          description:
+            activity.agents.find((agent) => agent.id === agentId)
+              ?.description ?? "",
+          status: "error",
+          startedAt,
+          finishedAt: Date.now(),
+          elapsedMs: Date.now() - startedAt,
+          detail: error instanceof Error ? error.message : "Agent 重试失败",
+        }),
+      }))
+      toast.error(error instanceof Error ? error.message : "Agent 重试失败")
+    }
+  }
+
+  async function compactMemoryAndSave(
+    current: NovelProject,
+    source: "auto" | "manual"
+  ) {
+    setIsCompacting(true)
+    const startedAt = Date.now()
+    const requestPayload = {
+      mode: "memoryCompact",
+      project: {
+        id: current.id,
+        name: current.name,
+        memory: current.memory,
+        recentChapters: current.chapters.slice(-5),
+      },
+    }
+    const inputTokens = estimateTokens(requestPayload)
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      status: "running",
+      currentTitle: "记忆梳理",
+      currentChapterIndex: 0,
+      chapterStartedAt: startedAt,
+      inputTokens: activity.inputTokens + inputTokens,
+      agents: upsertAgentStatus(activity.agents, {
+        id: "memoryCompact",
+        label: "记忆梳理 Agent",
+        description: source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+        status: "running",
+        startedAt,
+        finishedAt: 0,
+        elapsedMs: 0,
+        detail: "去重、压缩和校准长期记忆",
+      }),
+      logName: "memory-compact.json",
+    }))
+
+    try {
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+      })
+      const data = (await response.json()) as AiResponse & AiErrorResponse
+      if (!response.ok || data.mode !== "memoryCompact" || !data.memory) {
+        throw new Error(data.error || "记忆梳理失败")
+      }
+
+      const outputTokens = estimateTokens(data)
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        outputTokens: activity.outputTokens + outputTokens,
+        runStats: addRunStat(
+          activity.runStats,
+          inputTokens + outputTokens,
+          Date.now() - startedAt
+        ),
+        agents: upsertAgentStatus(activity.agents, {
+          id: "memoryCompact",
+          label: "记忆梳理 Agent",
+          description:
+            source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+          status: "done",
+          startedAt,
+          finishedAt: Date.now(),
+          elapsedMs: Date.now() - startedAt,
+          detail: "已整理项目记忆",
+        }),
+        lastHighlights: collectMemoryHighlights(data.memory),
+        logName: "memory-compact.json",
+      }))
+
+      const memory = mergeMemory(current.memory, {
+        ...data.memory,
+        analyzedChapterIds: current.memory.analyzedChapterIds,
+      })
+      const saved = await saveProject({ ...current, memory }, false)
+      toast.success(source === "auto" ? "已自动梳理记忆" : "记忆梳理完成")
+      return saved
+    } catch (error) {
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        agents: upsertAgentStatus(activity.agents, {
+          id: "memoryCompact",
+          label: "记忆梳理 Agent",
+          description:
+            source === "auto" ? "每 5 章自动整理" : "手动整理当前记忆",
+          status: "error",
+          startedAt,
+          finishedAt: Date.now(),
+          elapsedMs: Date.now() - startedAt,
+          detail: error instanceof Error ? error.message : "记忆梳理失败",
+        }),
+      }))
+      toast.error(error instanceof Error ? error.message : "记忆梳理失败")
+      return current
+    } finally {
+      setIsCompacting(false)
+    }
   }
 
   function pauseAnalyze() {
@@ -1001,6 +1414,7 @@ export function NovelWorkbench() {
       inputTokens: 0,
       outputTokens: 0,
       runStats: createEmptyRunStats(),
+      agents: [],
       lastHighlights: [],
       logName: "",
     })
@@ -1290,16 +1704,12 @@ export function NovelWorkbench() {
     saveDraftLater(next)
   }
 
-  function removeMemoryItem(key: keyof Memory, index: number) {
-    if (!project || key === "summary" || key === "characters") {
+  function removeMemoryItem(key: MemoryItemKey, index: number) {
+    if (!project) {
       return
     }
 
     const currentItems = project.memory[key]
-    if (!Array.isArray(currentItems)) {
-      return
-    }
-
     const nextMemory = {
       ...project.memory,
       [key]: currentItems.filter((_, itemIndex) => itemIndex !== index),
@@ -1307,26 +1717,44 @@ export function NovelWorkbench() {
     updateAndQueueSave({ memory: nextMemory })
   }
 
-  function updateMemoryItem(key: keyof Memory, index: number, value: string) {
-    if (!project || key === "summary" || key === "characters") {
+  function updateMemoryItem(key: MemoryItemKey, index: number, value: string) {
+    if (!project) {
       return
     }
 
     const currentItems = project.memory[key]
-    if (!Array.isArray(currentItems)) {
-      return
-    }
-
     const nextMemory = {
       ...project.memory,
       [key]: currentItems.map((item, itemIndex) =>
-        itemIndex === index ? value : item
+        itemIndex === index ? { ...item, text: value } : item
       ),
     }
     updateAndQueueSave({ memory: nextMemory })
   }
 
-  function updateCharacter(characterId: string, patch: Partial<CharacterProfile>) {
+  function patchMemoryItem(
+    key: MemoryItemKey,
+    index: number,
+    patch: Partial<MemoryItem>
+  ) {
+    if (!project) {
+      return
+    }
+
+    const currentItems = project.memory[key]
+    const nextMemory = {
+      ...project.memory,
+      [key]: currentItems.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, ...patch } : item
+      ),
+    }
+    updateAndQueueSave({ memory: nextMemory })
+  }
+
+  function updateCharacter(
+    characterId: string,
+    patch: Partial<CharacterProfile>
+  ) {
     if (!project) {
       return
     }
@@ -1601,6 +2029,7 @@ export function NovelWorkbench() {
                 settings={workspaceSettings}
                 isAnalyzing={isAnalyzing}
                 isAnalyzeStopping={isAnalyzeStopping}
+                isCompacting={isCompacting}
                 isWriting={isWriting}
                 analysisProgress={analysisProgress}
                 analysisActivity={analysisActivity}
@@ -1610,6 +2039,8 @@ export function NovelWorkbench() {
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
                 onRetryAnalyzeNow={retryAnalyzeNow}
+                onCompactMemory={() => void compactMemoryManually()}
+                onRetryAgent={(agentId) => void retryAgent(agentId)}
                 onSettingsChange={updateWorkspaceSettings}
                 onAnalyzeChapter={(chapterId) =>
                   void analyzeChapters(chapterId)
@@ -1633,6 +2064,9 @@ export function NovelWorkbench() {
                 onChange={(index, value) =>
                   updateMemoryItem("outline", index, value)
                 }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("outline", index, patch)
+                }
               />
             ) : null}
             {mainTab === "style" ? (
@@ -1643,6 +2077,9 @@ export function NovelWorkbench() {
                 onRemove={(index) => removeMemoryItem("style", index)}
                 onChange={(index, value) =>
                   updateMemoryItem("style", index, value)
+                }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("style", index, patch)
                 }
               />
             ) : null}
@@ -1655,6 +2092,9 @@ export function NovelWorkbench() {
                 onChange={(index, value) =>
                   updateMemoryItem("timeline", index, value)
                 }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("timeline", index, patch)
+                }
               />
             ) : null}
             {mainTab === "unresolved" ? (
@@ -1665,6 +2105,9 @@ export function NovelWorkbench() {
                 onRemove={(index) => removeMemoryItem("unresolved", index)}
                 onChange={(index, value) =>
                   updateMemoryItem("unresolved", index, value)
+                }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("unresolved", index, patch)
                 }
               />
             ) : null}
@@ -1677,6 +2120,9 @@ export function NovelWorkbench() {
                 onChange={(index, value) =>
                   updateMemoryItem("goldenFinger", index, value)
                 }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("goldenFinger", index, patch)
+                }
               />
             ) : null}
             {mainTab === "worldbuilding" ? (
@@ -1688,6 +2134,9 @@ export function NovelWorkbench() {
                 onChange={(index, value) =>
                   updateMemoryItem("worldbuilding", index, value)
                 }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("worldbuilding", index, patch)
+                }
               />
             ) : null}
             {mainTab === "constraints" ? (
@@ -1698,6 +2147,9 @@ export function NovelWorkbench() {
                 onRemove={(index) => removeMemoryItem("constraints", index)}
                 onChange={(index, value) =>
                   updateMemoryItem("constraints", index, value)
+                }
+                onPatch={(index, patch) =>
+                  patchMemoryItem("constraints", index, patch)
                 }
               />
             ) : null}
@@ -1948,6 +2400,17 @@ function toLines(value: string) {
     .filter(Boolean)
 }
 
+function formatMemoryMeta(item: MemoryItem) {
+  const parts = [
+    item.firstSeen ? `首次：${item.firstSeen}` : "",
+    item.lastSeen ? `最近：${item.lastSeen}` : "",
+    item.status && item.status !== "active" ? `状态：${item.status}` : "",
+    item.importance ? `重要度：${item.importance}` : "",
+  ].filter(Boolean)
+
+  return parts.length > 0 ? parts.join(" / ") : "来源待补充"
+}
+
 async function readResponseError(response: Response) {
   const text = await response.text()
   if (!text.trim()) {
@@ -1976,6 +2439,122 @@ function parseStreamEvent(line: string) {
   }
 }
 
+function parseAnalyzeEvent(line: string) {
+  try {
+    return JSON.parse(line) as {
+      type: "agentStart" | "agentDone" | "agentError" | "done" | "error"
+      agent?: string
+      label?: string
+      description?: string
+      elapsedMs?: number
+      result?: unknown
+      error?: string
+      mode?: "chapterAnalyze"
+      memory?: Memory
+      note?: string
+      agents?: Array<{ id: string; label: string; elapsedMs: number }>
+    }
+  } catch {
+    throw new Error(`AI 搜刮流式返回非 JSON：${line.slice(0, 120)}`)
+  }
+}
+
+function upsertAgentStatus(
+  agents: AnalysisAgentStatus[],
+  next: AnalysisAgentStatus
+) {
+  const index = agents.findIndex((agent) => agent.id === next.id)
+  if (index < 0) {
+    return [...agents, next]
+  }
+
+  return agents.map((agent, itemIndex) =>
+    itemIndex === index ? { ...agent, ...next } : agent
+  )
+}
+
+function getAgentDetail(result: unknown) {
+  if (!result || typeof result !== "object") {
+    return "已完成"
+  }
+
+  const value = result as Record<string, unknown>
+  const parts = [
+    getArrayCount(value.outline, "大纲"),
+    getArrayCount(value.timeline, "时间线"),
+    getArrayCount(value.characters, "角色"),
+    getArrayCount(value.style, "风格"),
+    getArrayCount(value.unresolved, "伏笔"),
+    getArrayCount(value.goldenFinger, "金手指"),
+    getArrayCount(value.worldbuilding, "世界观"),
+    getArrayCount(value.constraints, "约束"),
+  ].filter(Boolean)
+
+  return parts.length > 0 ? parts.join(" / ") : "已完成"
+}
+
+function getArrayCount(value: unknown, label: string) {
+  return Array.isArray(value) && value.length > 0
+    ? `${label} ${value.length}`
+    : ""
+}
+
+function getAgentStatusLabel(status: AnalysisAgentStatus["status"]) {
+  if (status === "running") {
+    return "运行中"
+  }
+  if (status === "done") {
+    return "完成"
+  }
+  if (status === "error") {
+    return "异常"
+  }
+
+  return "待命"
+}
+
+function isChapterAgentKey(value: string): value is ChapterAgentKey {
+  return ["plot", "characters", "settingStyle"].includes(value)
+}
+
+function getFailedAgentIds(agents: AnalysisAgentStatus[]) {
+  return agents
+    .filter((agent) => agent.status === "error" && isChapterAgentKey(agent.id))
+    .map((agent) => agent.id as ChapterAgentKey)
+}
+
+function markAgentsRetrying(
+  agents: AnalysisAgentStatus[],
+  agentIds: ChapterAgentKey[]
+) {
+  const retryIds = new Set(agentIds)
+
+  return agents.map((agent) =>
+    retryIds.has(agent.id as ChapterAgentKey)
+      ? {
+          ...agent,
+          status: "running" as const,
+          startedAt: Date.now(),
+          finishedAt: 0,
+          elapsedMs: 0,
+          detail: "重试中",
+        }
+      : agent
+  )
+}
+
+function formatAgentResult(agent: AnalysisAgentStatus) {
+  if (agent.status === "error") {
+    return agent.detail || "执行失败"
+  }
+  if (!agent.result) {
+    return agent.detail || "暂无结果"
+  }
+
+  const text = JSON.stringify(agent.result, null, 2)
+  return text.length > 900 ? `${text.slice(0, 900)}...` : text
+}
+
 function formatElapsed(startedAt: number, now: number) {
   if (!startedAt) {
     return "--"
@@ -2000,23 +2579,25 @@ function collectMemoryHighlights(memory?: Memory) {
   if (memory.summary) {
     highlights.push(`摘要：${memory.summary}`)
   }
-  highlights.push(...memory.outline.slice(0, 2).map((item) => `大纲：${item}`))
+  highlights.push(
+    ...memory.outline.slice(0, 2).map((item) => `大纲：${item.text}`)
+  )
   highlights.push(
     ...memory.characters
       .slice(0, 2)
       .map((item) => `角色：${item.name} ${item.summary || item.role}`)
   )
   highlights.push(
-    ...memory.unresolved.slice(0, 1).map((item) => `伏笔：${item}`)
+    ...memory.unresolved.slice(0, 1).map((item) => `伏笔：${item.text}`)
   )
   highlights.push(
-    ...memory.goldenFinger.slice(0, 1).map((item) => `金手指：${item}`)
+    ...memory.goldenFinger.slice(0, 1).map((item) => `金手指：${item.text}`)
   )
   highlights.push(
-    ...memory.worldbuilding.slice(0, 1).map((item) => `世界观：${item}`)
+    ...memory.worldbuilding.slice(0, 1).map((item) => `世界观：${item.text}`)
   )
   highlights.push(
-    ...memory.constraints.slice(0, 1).map((item) => `约束：${item}`)
+    ...memory.constraints.slice(0, 1).map((item) => `约束：${item.text}`)
   )
 
   return highlights.filter(Boolean).slice(0, 5)
@@ -2366,6 +2947,7 @@ function AiPanel({
   settings,
   isAnalyzing,
   isAnalyzeStopping,
+  isCompacting,
   isWriting,
   analysisProgress,
   analysisActivity,
@@ -2375,6 +2957,8 @@ function AiPanel({
   onPauseAnalyze,
   onContinue,
   onRetryAnalyzeNow,
+  onCompactMemory,
+  onRetryAgent,
   onSettingsChange,
   onAnalyzeChapter,
 }: {
@@ -2382,6 +2966,7 @@ function AiPanel({
   settings: WorkspaceSettings
   isAnalyzing: boolean
   isAnalyzeStopping: boolean
+  isCompacting: boolean
   isWriting: boolean
   analysisProgress: { done: number; total: number }
   analysisActivity: AnalysisActivity
@@ -2391,6 +2976,8 @@ function AiPanel({
   onPauseAnalyze: () => void
   onContinue: () => void
   onRetryAnalyzeNow: () => void
+  onCompactMemory: () => void
+  onRetryAgent: (agentId: string) => void
   onSettingsChange: (settings: WorkspaceSettings) => void
   onAnalyzeChapter: (chapterId: string) => void
 }) {
@@ -2448,20 +3035,42 @@ function AiPanel({
             ) : (
               <Button
                 variant="outline"
-                disabled={isWriting || pendingChapters.length === 0}
+                disabled={
+                  isWriting || isCompacting || pendingChapters.length === 0
+                }
                 onClick={onAnalyze}
               >
                 <BotIcon data-icon="inline-start" />
                 AI 搜刮
               </Button>
             )}
-            <Button disabled={isWriting || !canContinue} onClick={onContinue}>
+            <Button
+              disabled={isWriting || isCompacting || !canContinue}
+              onClick={onContinue}
+            >
               {isWriting ? (
                 <Loader2Icon data-icon="inline-start" />
               ) : (
                 <SparklesIcon data-icon="inline-start" />
               )}
               续写 {effectiveContinueChapterCount} 章
+            </Button>
+            <Button
+              variant="outline"
+              disabled={
+                isAnalyzing ||
+                isWriting ||
+                isCompacting ||
+                project.memory.analyzedChapterIds.length === 0
+              }
+              onClick={onCompactMemory}
+            >
+              {isCompacting ? (
+                <Loader2Icon data-icon="inline-start" />
+              ) : (
+                <SparklesIcon data-icon="inline-start" />
+              )}
+              梳理记忆
             </Button>
           </div>
         </div>
@@ -2495,7 +3104,12 @@ function AiPanel({
           </Select>
           <Button
             variant="outline"
-            disabled={isWriting || isAnalyzing || !activeAnalyzeChapterId}
+            disabled={
+              isWriting ||
+              isAnalyzing ||
+              isCompacting ||
+              !activeAnalyzeChapterId
+            }
             onClick={() => onAnalyzeChapter(activeAnalyzeChapterId)}
           >
             <BotIcon data-icon="inline-start" />
@@ -2722,12 +3336,14 @@ function AiPanel({
               project={project}
               isAnalyzing={isAnalyzing}
               isAnalyzeStopping={isAnalyzeStopping}
+              isCompacting={isCompacting}
               isWriting={isWriting}
               progress={analysisProgress}
               activity={analysisActivity}
               error={analysisError}
               pendingCount={pendingChapters.length}
               onRetryNow={onRetryAnalyzeNow}
+              onRetryAgent={onRetryAgent}
             />
           </div>
         </ScrollArea>
@@ -2740,26 +3356,31 @@ function AiRunPanel({
   project,
   isAnalyzing,
   isAnalyzeStopping,
+  isCompacting,
   isWriting,
   progress,
   activity,
   error,
   pendingCount,
   onRetryNow,
+  onRetryAgent,
 }: {
   project: NovelProject
   isAnalyzing: boolean
   isAnalyzeStopping: boolean
+  isCompacting: boolean
   isWriting: boolean
   progress: { done: number; total: number }
   activity: AnalysisActivity
   error: AnalysisError | null
   pendingCount: number
   onRetryNow: () => void
+  onRetryAgent: (agentId: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
   const active =
     isAnalyzing ||
+    isCompacting ||
     isWriting ||
     activity.status === "stopping" ||
     Boolean(error?.nextRetryAt)
@@ -2768,13 +3389,15 @@ function AiRunPanel({
     : 0
   const statusLabel = isWriting
     ? "续写中"
-    : isAnalyzeStopping || activity.status === "stopping"
-      ? "暂停中"
-      : isAnalyzing
-        ? "搜刮中"
-        : activity.status === "done"
-          ? "已完成"
-          : "待命"
+    : isCompacting
+      ? "梳理中"
+      : isAnalyzeStopping || activity.status === "stopping"
+        ? "暂停中"
+        : isAnalyzing
+          ? "搜刮中"
+          : activity.status === "done"
+            ? "已完成"
+            : "待命"
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
     : `已分析 ${project.memory.analyzedChapterIds.length} 章`
@@ -2882,6 +3505,12 @@ function AiRunPanel({
             />
           </div>
 
+          <AgentProgressList
+            agents={activity.agents}
+            now={now}
+            onRetryAgent={onRetryAgent}
+          />
+
           <AnalysisErrorPanel
             error={error}
             retrySeconds={retrySeconds}
@@ -2932,6 +3561,85 @@ function AnalysisErrorPanel({
         ) : null}
       </AlertDescription>
     </Alert>
+  )
+}
+
+function AgentProgressList({
+  agents,
+  now,
+  onRetryAgent,
+}: {
+  agents: AnalysisAgentStatus[]
+  now: number
+  onRetryAgent: (agentId: string) => void
+}) {
+  if (agents.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      {agents.map((agent) => {
+        const running = agent.status === "running"
+        const elapsed = running
+          ? formatElapsed(agent.startedAt, now)
+          : agent.elapsedMs
+            ? formatDuration(agent.elapsedMs)
+            : "--"
+
+        return (
+          <div
+            key={agent.id}
+            className={cn(
+              "overflow-hidden rounded-md border bg-background",
+              running ? "border-primary/40" : ""
+            )}
+          >
+            <div className="flex items-center justify-between gap-3 px-3 py-2">
+              <div className="min-w-0">
+                <div className="truncate text-xs font-medium">
+                  {agent.label}
+                </div>
+                <div className="truncate text-xs text-muted-foreground">
+                  {agent.detail || agent.description}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="group relative">
+                  <Badge
+                    variant={
+                      agent.status === "error" ? "destructive" : "secondary"
+                    }
+                  >
+                    {getAgentStatusLabel(agent.status)} · {elapsed}
+                  </Badge>
+                  {agent.status !== "running" ? (
+                    <span className="pointer-events-none absolute right-0 z-20 mt-2 hidden w-72 rounded-md border bg-popover p-3 text-left text-xs leading-5 text-popover-foreground shadow-md group-hover:block">
+                      {formatAgentResult(agent)}
+                    </span>
+                  ) : null}
+                </span>
+                {agent.status === "error" && isChapterAgentKey(agent.id) ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onRetryAgent(agent.id)}
+                  >
+                    <BotIcon data-icon="inline-start" />
+                    重试
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            {running ? (
+              <div className="h-1 overflow-hidden bg-muted">
+                <div className="h-full w-1/2 bg-primary motion-safe:animate-pulse" />
+              </div>
+            ) : null}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -3071,12 +3779,14 @@ function MemorySectionPanel({
   items,
   onRemove,
   onChange,
+  onPatch,
 }: {
   title: string
   description: string
-  items: string[]
+  items: MemoryItem[]
   onRemove: (index: number) => void
   onChange: (index: number, value: string) => void
+  onPatch: (index: number, patch: Partial<MemoryItem>) => void
 }) {
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
@@ -3085,7 +3795,12 @@ function MemorySectionPanel({
         <p className="truncate text-xs text-muted-foreground">{description}</p>
       </div>
       <div className="min-h-0 p-4">
-        <MemoryList items={items} onRemove={onRemove} onChange={onChange} />
+        <MemoryList
+          items={items}
+          onRemove={onRemove}
+          onChange={onChange}
+          onPatch={onPatch}
+        />
       </div>
     </aside>
   )
@@ -3095,13 +3810,15 @@ function MemoryList({
   items,
   onRemove,
   onChange,
+  onPatch,
 }: {
-  items: string[]
+  items: MemoryItem[]
   onRemove: (index: number) => void
   onChange: (index: number, value: string) => void
+  onPatch: (index: number, patch: Partial<MemoryItem>) => void
 }) {
-  const [activeIndex, setActiveIndex] = useState<number | null>(null)
-  const [editingIndex, setEditingIndex] = useState<number | null>(null)
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const selectedItem = items[selectedIndex] ?? items[0]
 
   if (items.length === 0) {
     return (
@@ -3118,76 +3835,128 @@ function MemoryList({
   }
 
   return (
-    <ScrollArea className="h-full">
-      <div className="flex flex-wrap content-start gap-2 py-2">
-        {items.map((item, index) =>
-          editingIndex === index ? (
-            <InlineEdit
-              key={`edit-${index}`}
-              value={item}
-              multiline
-              className="min-w-64 max-w-full"
-              onCancel={() => setEditingIndex(null)}
-              onSave={(value) => {
-                setEditingIndex(null)
-                if (value.trim()) {
-                  onChange(index, value.trim())
-                }
-              }}
-            />
-          ) : (
-            <Badge
-              key={`${item}-${index}`}
-              variant="secondary"
-              role="button"
-              tabIndex={0}
-              aria-pressed={activeIndex === index}
-              onClick={() =>
-                setActiveIndex((current) => (current === index ? null : index))
-              }
-              onDoubleClick={() => {
-                setActiveIndex(null)
-                setEditingIndex(index)
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") {
-                  return
-                }
-                event.preventDefault()
-                setActiveIndex((current) => (current === index ? null : index))
-              }}
-              className="h-auto max-w-full cursor-pointer px-2 py-1 text-left text-xs leading-5 font-normal whitespace-normal"
+    <div className="grid h-full min-h-0 grid-cols-[minmax(180px,0.85fr)_minmax(220px,1fr)] overflow-hidden rounded-lg border">
+      <ScrollArea className="min-h-0 border-r">
+        <div className="flex flex-col gap-1 p-2">
+          {items.map((item, index) => (
+            <button
+              key={`${item.id}-${index}`}
+              type="button"
+              className={cn(
+                "rounded-md px-2 py-2 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                selectedIndex === index ? "bg-muted" : ""
+              )}
+              onClick={() => setSelectedIndex(index)}
             >
-              <span>{item}</span>
-              {activeIndex === index ? (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`删除 ${item}`}
-                  className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-background/80"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setActiveIndex(null)
-                    onRemove(index)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" && event.key !== " ") {
-                      return
-                    }
-                    event.preventDefault()
-                    event.stopPropagation()
-                    setActiveIndex(null)
-                    onRemove(index)
-                  }}
-                >
-                  <XIcon className="size-3" />
-                </span>
-              ) : null}
-            </Badge>
-          )
-        )}
+              <span className="line-clamp-2 text-xs leading-5">
+                {item.text}
+              </span>
+              <span className="mt-1 flex items-center gap-2 text-[0.68rem] text-muted-foreground">
+                <span>{item.status ?? "active"}</span>
+                <span>重要度 {item.importance ?? 3}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </ScrollArea>
+      <div className="min-h-0 p-3">
+        <MemoryItemDetail
+          item={selectedItem}
+          onChange={(patch) => onPatch(selectedIndex, patch)}
+          onTextChange={(value) => onChange(selectedIndex, value)}
+          onRemove={() => {
+            onRemove(selectedIndex)
+            setSelectedIndex((current) =>
+              Math.max(0, Math.min(current, items.length - 2))
+            )
+          }}
+        />
       </div>
-    </ScrollArea>
+    </div>
+  )
+}
+
+function MemoryItemDetail({
+  item,
+  onChange,
+  onTextChange,
+  onRemove,
+}: {
+  item: MemoryItem
+  onChange: (patch: Partial<MemoryItem>) => void
+  onTextChange: (value: string) => void
+  onRemove: () => void
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <Field>
+        <FieldLabel>内容</FieldLabel>
+        <Textarea
+          className="min-h-32"
+          value={item.text}
+          onChange={(event) => onTextChange(event.target.value)}
+        />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel>首次出现</FieldLabel>
+          <Input
+            value={item.firstSeen}
+            onChange={(event) => onChange({ firstSeen: event.target.value })}
+          />
+        </Field>
+        <Field>
+          <FieldLabel>最近确认</FieldLabel>
+          <Input
+            value={item.lastSeen}
+            onChange={(event) => onChange({ lastSeen: event.target.value })}
+          />
+        </Field>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel>状态</FieldLabel>
+          <Select
+            value={item.status ?? "active"}
+            onValueChange={(value) =>
+              onChange({ status: value as MemoryItem["status"] })
+            }
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="active">active</SelectItem>
+              <SelectItem value="resolved">resolved</SelectItem>
+              <SelectItem value="deprecated">deprecated</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel>重要度</FieldLabel>
+          <Input
+            type="number"
+            min={1}
+            max={5}
+            value={item.importance ?? 3}
+            onChange={(event) =>
+              onChange({
+                importance: Math.max(
+                  1,
+                  Math.min(5, Number(event.target.value) || 3)
+                ),
+              })
+            }
+          />
+        </Field>
+      </div>
+      <div className="mt-auto flex justify-end">
+        <Button variant="outline" onClick={onRemove}>
+          <Trash2Icon data-icon="inline-start" />
+          删除
+        </Button>
+      </div>
+    </div>
   )
 }
 
