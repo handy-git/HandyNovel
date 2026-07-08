@@ -243,6 +243,7 @@ const defaultPanelLayout: PanelLayout = {
 
 const panelLayoutStorageKey = "handy-novel-panel-layout"
 const panelVisibilityStorageKey = "handy-novel-panel-visibility"
+const mainNavExpandedStorageKey = "handy-novel-main-nav-expanded"
 const analyzeRetryDelayMs = 60_000
 const maxAnalyzeRetries = 3
 
@@ -471,11 +472,15 @@ export function NovelWorkbench() {
   useEffect(() => {
     const savedVisibility = readPanelVisibility()
     const savedLayout = readSavedPanelLayout()
+    const savedMainNavExpanded = readMainNavExpanded()
     const nextLayout = savedLayout ?? defaultPanelLayout
     const nextVisibility = savedVisibility ?? defaultPanelVisibility
 
     setPanelLayout(nextLayout)
     setPanelVisibility(nextVisibility)
+    if (savedMainNavExpanded !== null) {
+      setIsMainNavExpanded(savedMainNavExpanded)
+    }
     window.requestAnimationFrame(() => {
       applyPanelLayout(normalizePanelLayout(nextLayout, nextVisibility))
     })
@@ -1742,6 +1747,7 @@ export function NovelWorkbench() {
   function toggleMainNav() {
     const nextExpanded = !isMainNavExpanded
     setIsMainNavExpanded(nextExpanded)
+    saveMainNavExpanded(nextExpanded)
     if (!nextExpanded && !["ai", "characters"].includes(mainTab)) {
       setMainTab("ai")
     }
@@ -2345,6 +2351,22 @@ function readPanelVisibility(): PanelVisibility | null {
   }
 }
 
+function readMainNavExpanded() {
+  try {
+    const raw = window.localStorage.getItem(mainNavExpandedStorageKey)
+    if (raw === "true") {
+      return true
+    }
+    if (raw === "false") {
+      return false
+    }
+
+    return null
+  } catch {
+    return null
+  }
+}
+
 function savePanelLayout(layout: PanelLayout) {
   try {
     window.localStorage.setItem(panelLayoutStorageKey, JSON.stringify(layout))
@@ -2361,6 +2383,14 @@ function savePanelVisibility(visibility: PanelVisibility) {
     )
   } catch {
     // 本地布局记忆失败不影响核心写作流程。
+  }
+}
+
+function saveMainNavExpanded(expanded: boolean) {
+  try {
+    window.localStorage.setItem(mainNavExpandedStorageKey, String(expanded))
+  } catch {
+    // 本地导航记忆失败不影响核心写作流程。
   }
 }
 
@@ -3537,7 +3567,7 @@ function AiRunPanel({
             <Progress value={percent} />
           </div>
 
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-4 gap-1.5">
             <MetricItem
               label="输入 token"
               value={activity.inputTokens.toLocaleString()}
@@ -3651,6 +3681,8 @@ function AgentProgressList({
   providers: AiProvider[]
   onRetryAgent: (agentId: string, providerId?: string) => void
 }) {
+  const [openResultAgentId, setOpenResultAgentId] = useState("")
+
   if (agents.length === 0) {
     return null
   }
@@ -3683,16 +3715,29 @@ function AgentProgressList({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="group relative">
-                  <Badge
-                    variant={
-                      agent.status === "error" ? "destructive" : "secondary"
+                <span className="relative">
+                  <button
+                    type="button"
+                    disabled={agent.status === "running"}
+                    className="disabled:cursor-default"
+                    aria-expanded={openResultAgentId === agent.id}
+                    onClick={() =>
+                      setOpenResultAgentId((current) =>
+                        current === agent.id ? "" : agent.id
+                      )
                     }
                   >
-                    {getAgentStatusLabel(agent.status)} · {elapsed}
-                  </Badge>
-                  {agent.status !== "running" ? (
-                    <span className="pointer-events-none absolute right-0 bottom-full z-50 mb-2 hidden max-h-72 w-72 overflow-y-auto rounded-md border bg-popover p-3 text-left text-xs leading-5 whitespace-pre-wrap text-popover-foreground shadow-lg group-hover:block">
+                    <Badge
+                      variant={
+                        agent.status === "error" ? "destructive" : "secondary"
+                      }
+                    >
+                      {getAgentStatusLabel(agent.status)} · {elapsed}
+                    </Badge>
+                  </button>
+                  {agent.status !== "running" &&
+                  openResultAgentId === agent.id ? (
+                    <span className="absolute right-0 bottom-full z-50 mb-2 max-h-72 w-72 overflow-y-auto rounded-md border bg-popover p-3 text-left text-xs leading-5 whitespace-pre-wrap text-popover-foreground shadow-lg">
                       {formatAgentResult(agent)}
                     </span>
                   ) : null}
@@ -3883,9 +3928,9 @@ function FocusCharacterSelect({
 
 function MetricItem({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md border p-3">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 text-sm font-medium">{value}</div>
+    <div className="min-w-0 rounded-md border p-2">
+      <div className="truncate text-[11px] text-muted-foreground">{label}</div>
+      <div className="mt-1 truncate text-xs font-medium">{value}</div>
     </div>
   )
 }
