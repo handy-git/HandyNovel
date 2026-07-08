@@ -10,7 +10,6 @@ import {
 } from "@/lib/app-settings"
 
 const appDirName = "HandyNovel"
-const projectsDirName = "项目"
 const settingsFileName = "设置.json"
 
 export async function getWorkspaceSettings(): Promise<WorkspaceSettings> {
@@ -54,10 +53,5 @@ async function getWorkspaceSettingsPath() {
     return ""
   }
 
-  return path.join(
-    state.workspacePath,
-    appDirName,
-    projectsDirName,
-    settingsFileName
-  )
+  return path.join(state.workspacePath, appDirName, settingsFileName)
 }

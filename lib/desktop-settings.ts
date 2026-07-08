@@ -98,7 +98,10 @@ export async function removeWorkspacePath(workspacePath: string) {
   await fs.ensureDir(getConfigDir())
   await fs.writeJson(
     getConfigPath(),
-    { workspacePath: nextWorkspacePath, workspacePaths } satisfies DesktopConfig,
+    {
+      workspacePath: nextWorkspacePath,
+      workspacePaths,
+    } satisfies DesktopConfig,
     { spaces: 2 }
   )
 
@@ -120,12 +123,7 @@ async function buildWorkspaceCards(
 ): Promise<WorkspaceCard[]> {
   return Promise.all(
     workspacePaths.map(async (workspacePath) => {
-      const projectPath = path.join(
-        workspacePath,
-        "HandyNovel",
-        "项目",
-        "项目.json"
-      )
+      const projectPath = path.join(workspacePath, "HandyNovel", "项目.json")
       if (!(await fs.pathExists(projectPath))) {
         return {
           workspacePath,

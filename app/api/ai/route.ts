@@ -37,17 +37,14 @@ const characterSchema = z.object({
   notes: z.array(z.string()).optional(),
 })
 
-const memoryItemSchema = z.union([
-  z.string(),
-  z.object({
-    id: z.string().optional(),
-    text: z.string(),
-    firstSeen: z.string().optional(),
-    lastSeen: z.string().optional(),
-    status: z.enum(["active", "resolved", "deprecated"]).optional(),
-    importance: z.number().optional(),
-  }),
-])
+const memoryItemSchema = z.object({
+  id: z.string().optional(),
+  text: z.string().min(1),
+  firstSeen: z.string().min(1),
+  lastSeen: z.string().min(1),
+  status: z.enum(["进行中", "已解决", "已废弃"]),
+  importance: z.number().min(1).max(5),
+})
 
 const chapterSchema = z.object({
   id: z.string(),
@@ -923,7 +920,7 @@ function plotAgentPrompt(
     prompts.chapterAnalyze,
     prompts.plotAnalyze,
     "任务：只分析当前章节的剧情推进和大纲变化，输出本章增量，不要重写完整项目记忆。",
-    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量剧情记忆：",
     JSON.stringify(
       {
@@ -938,7 +935,7 @@ function plotAgentPrompt(
     "请只输出以下 JSON：",
     "{",
     '  "summary": "本章后项目全局状态，120字内",',
-    '  "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
+    '  "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
     '  "note": "简短状态"',
     "}",
   ].join("\n")
@@ -955,7 +952,7 @@ function timelineAgentPrompt(
     prompts.chapterAnalyze,
     prompts.timelineAnalyze,
     "任务：只分析当前章节的时间线节点、事件顺序、阶段变化和因果承接，输出本章增量。",
-    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量时间线记忆：",
     JSON.stringify(
       {
@@ -968,7 +965,7 @@ function timelineAgentPrompt(
     JSON.stringify(chapter ?? null, null, 2),
     "请只输出以下 JSON：",
     "{",
-    '  "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
+    '  "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
     '  "note": "简短状态"',
     "}",
   ].join("\n")
@@ -1039,7 +1036,7 @@ function settingAgentPrompt(
     prompts.chapterAnalyze,
     prompts.settingAnalyze,
     "任务：只分析当前章节的伏笔、金手指、世界观和续写约束，输出本章增量。",
-    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量设定记忆：",
     JSON.stringify(
       {
@@ -1055,10 +1052,10 @@ function settingAgentPrompt(
     JSON.stringify(chapter ?? null, null, 2),
     "请只输出以下 JSON：",
     "{",
-    '  "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "active", "importance": 4 }],',
-    '  "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "active", "importance": 5 }],',
-    '  "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 4 }],',
-    '  "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 5 }],',
+    '  "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "进行中", "importance": 4 }],',
+    '  "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "进行中", "importance": 5 }],',
+    '  "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 4 }],',
+    '  "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 5 }],',
     '  "note": "简短状态"',
     "}",
   ].join("\n")
@@ -1076,7 +1073,7 @@ function styleAgentPrompt(
     prompts.styleAnalyze,
     "任务：只分析当前章节体现出来的文本风格，输出本章增量。",
     "文本风格只能描述当前项目文本特征，不要提任何现实作者。",
-    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量风格记忆：",
     JSON.stringify(
       {
@@ -1089,7 +1086,7 @@ function styleAgentPrompt(
     JSON.stringify(chapter ?? null, null, 2),
     "请只输出以下 JSON：",
     "{",
-    '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 3 }],',
+    '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 3 }],',
     '  "note": "简短状态"',
     "}",
   ].join("\n")
@@ -1105,7 +1102,7 @@ function memoryCompactPrompt(
     prompt,
     "任务：梳理当前项目记忆，去重、合并近义条目、压缩过长内容，保留长期影响续写的信息。",
     "不要删除 analyzedChapterIds，不要新增章节事实；只整理已有记忆。角色 id 尽量保持稳定。",
-    "记忆条目必须使用当前结构：text、firstSeen、lastSeen、status、importance。importance 为 1-5。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "最近章节仅用于判断 lastSeen 和状态，不要当成新分析任务：",
     JSON.stringify(project?.recentChapters ?? [], null, 2).slice(0, 12000),
     "当前完整记忆：",
@@ -1115,14 +1112,14 @@ function memoryCompactPrompt(
     '  "mode": "memoryCompact",',
     '  "memory": {',
     '    "summary": "全局状态，120字内",',
-    '    "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
+    '    "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
     '    "characters": [{ "id": "稳定短标识", "name": "角色名", "aliases": ["别名"], "role": "定位", "summary": "人物设定摘要", "appearance": "外貌", "personality": "性格", "motivation": "动机", "relationships": ["关系"], "abilities": ["能力/资源"], "status": "当前状态", "firstSeen": "首次出现章节", "lastSeen": "最近出现章节", "notes": ["备注"] }],',
-    '    "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 3 }],',
-    '    "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "active", "importance": 4 }],',
-    '    "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "active", "importance": 4 }],',
-    '    "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "active", "importance": 5 }],',
-    '    "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 4 }],',
-    '    "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "active", "importance": 5 }],',
+    '    "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 3 }],',
+    '    "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
+    '    "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "进行中", "importance": 4 }],',
+    '    "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "进行中", "importance": 5 }],',
+    '    "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 4 }],',
+    '    "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 5 }],',
     '    "analyzedChapterIds": ["已分析章节 id"]',
     "  },",
     '  "note": "简短状态"',
@@ -1282,7 +1279,7 @@ function formatPromptMemoryItems(items: z.infer<typeof memoryItemSchema>[]) {
       内容: normalized.text,
       首次: normalized.firstSeen || "待补充",
       最近: normalized.lastSeen || "待补充",
-      状态: normalized.status ?? "active",
+      状态: normalized.status,
       重要度: normalized.importance ?? 3,
     }
   })
@@ -1364,7 +1361,7 @@ function normalizeReturnedMemoryItems(
 }
 
 function createReturnedMemoryItem(
-  item: z.infer<typeof memoryItemSchema>,
+  item: z.infer<typeof memoryItemSchema> | string,
   chapterTitle = ""
 ): MemoryItem {
   if (typeof item === "string") {
@@ -1374,7 +1371,7 @@ function createReturnedMemoryItem(
       text,
       firstSeen: chapterTitle,
       lastSeen: chapterTitle,
-      status: "active",
+      status: "进行中",
       importance: 3,
     }
   }
@@ -1383,10 +1380,10 @@ function createReturnedMemoryItem(
   return {
     id: item.id || createId(text),
     text,
-    firstSeen: item.firstSeen ?? chapterTitle,
-    lastSeen: item.lastSeen ?? item.firstSeen ?? chapterTitle,
-    status: item.status ?? "active",
-    importance: item.importance ?? 3,
+    firstSeen: item.firstSeen || chapterTitle,
+    lastSeen: item.lastSeen || item.firstSeen || chapterTitle,
+    status: item.status,
+    importance: item.importance,
   }
 }
 

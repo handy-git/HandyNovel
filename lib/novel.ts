@@ -25,20 +25,19 @@ export type CharacterProfile = {
   notes: string[]
 }
 
-export type MemoryItemStatus = "active" | "resolved" | "deprecated"
+export type MemoryItemStatus = "进行中" | "已解决" | "已废弃"
 
 export type MemoryItem = {
   id: string
   text: string
   firstSeen: string
   lastSeen: string
-  status?: MemoryItemStatus
-  importance?: number
+  status: MemoryItemStatus
+  importance: number
 }
 
 export type MemoryItemInput =
-  | string
-  | (Partial<Omit<MemoryItem, "text">> & { text: string })
+  string | (Partial<Omit<MemoryItem, "text">> & { text: string })
 
 export type Memory = {
   summary: string
@@ -587,7 +586,7 @@ function createMemoryItem(
       text,
       firstSeen,
       lastSeen,
-      status: "active",
+      status: "进行中",
       importance: 3,
     }
   }
@@ -598,7 +597,7 @@ function createMemoryItem(
     text,
     firstSeen: item.firstSeen ?? "",
     lastSeen: item.lastSeen ?? item.firstSeen ?? "",
-    status: item.status ?? "active",
+    status: item.status ?? "进行中",
     importance: item.importance ?? 3,
   }
 }

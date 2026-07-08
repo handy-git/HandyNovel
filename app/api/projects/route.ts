@@ -8,17 +8,14 @@ import { createProject, type NovelProjectInput } from "@/lib/novel"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import { listProjects, saveProject } from "@/lib/workspace"
 
-const memoryItemSchema = z.union([
-  z.string(),
-  z.object({
-    id: z.string().optional(),
-    text: z.string(),
-    firstSeen: z.string().optional(),
-    lastSeen: z.string().optional(),
-    status: z.enum(["active", "resolved", "deprecated"]).optional(),
-    importance: z.number().optional(),
-  }),
-])
+const memoryItemSchema = z.object({
+  id: z.string().optional(),
+  text: z.string().min(1),
+  firstSeen: z.string().min(1),
+  lastSeen: z.string().min(1),
+  status: z.enum(["进行中", "已解决", "已废弃"]),
+  importance: z.number().min(1).max(5),
+})
 
 const projectSchema = z.object({
   id: z.string(),

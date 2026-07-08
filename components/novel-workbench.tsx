@@ -2843,7 +2843,7 @@ function formatMemoryMeta(item: MemoryItem) {
   const parts = [
     item.firstSeen ? `首次：${item.firstSeen}` : "",
     item.lastSeen ? `最近：${item.lastSeen}` : "",
-    item.status && item.status !== "active"
+    item.status && item.status !== "进行中"
       ? `状态：${getMemoryStatusLabel(item.status)}`
       : "",
     item.importance ? `重要度：${item.importance}` : "",
@@ -2853,10 +2853,10 @@ function formatMemoryMeta(item: MemoryItem) {
 }
 
 function getMemoryStatusLabel(status?: MemoryItem["status"]) {
-  if (status === "resolved") {
+  if (status === "已解决") {
     return "已解决"
   }
-  if (status === "deprecated") {
+  if (status === "已废弃") {
     return "已废弃"
   }
 
@@ -5224,7 +5224,7 @@ function MemoryItemDetail({
         <Field>
           <FieldLabel>状态</FieldLabel>
           <Select
-            value={item.status ?? "active"}
+            value={item.status ?? "进行中"}
             onValueChange={(value) =>
               onChange({ status: value as MemoryItem["status"] })
             }
@@ -5233,9 +5233,9 @@ function MemoryItemDetail({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="active">进行中</SelectItem>
-              <SelectItem value="resolved">已解决</SelectItem>
-              <SelectItem value="deprecated">已废弃</SelectItem>
+              <SelectItem value="进行中">进行中</SelectItem>
+              <SelectItem value="已解决">已解决</SelectItem>
+              <SelectItem value="已废弃">已废弃</SelectItem>
             </SelectContent>
           </Select>
         </Field>

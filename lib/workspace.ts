@@ -21,7 +21,6 @@ export type ProjectSummary = {
 }
 
 const appDirName = "HandyNovel"
-const projectsDirName = "项目"
 const projectFileName = "项目.json"
 
 export async function listProjects(): Promise<ProjectSummary[]> {
@@ -115,7 +114,7 @@ async function getWorkspaceRoot() {
     throw new Error("Workspace not selected")
   }
 
-  return path.join(state.workspacePath, appDirName, projectsDirName)
+  return path.join(state.workspacePath, appDirName)
 }
 
 function toSummary(
