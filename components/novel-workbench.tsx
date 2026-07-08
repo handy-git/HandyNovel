@@ -853,15 +853,16 @@ export function NovelWorkbench() {
 
     const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
     const selectedIds = new Set(chapterIds ?? [])
+    const autoBatchCount = Math.max(
+      1,
+      workspaceSettings.analyzeChapterBatchCount
+    )
     const pending =
       selectedIds.size > 0
         ? sourceChapters.filter((chapter) => selectedIds.has(chapter.id))
-        : sourceChapters
-            .filter(
-              (chapter) =>
-                !project.memory.analyzedChapterIds.includes(chapter.id)
-            )
-            .slice(0, workspaceSettings.analyzeChapterBatchCount)
+        : sourceChapters.filter(
+            (chapter) => !project.memory.analyzedChapterIds.includes(chapter.id)
+          )
     if (pending.length === 0) {
       toast("没有待搜刮章节")
       return
@@ -889,35 +890,46 @@ export function NovelWorkbench() {
     let hasSkippedChapter = false
 
     try {
-      for (const [index, chapter] of pending.entries()) {
-        const wasAnalyzed = current.memory.analyzedChapterIds.includes(
-          chapter.id
-        )
-        const nextProject = await analyzeChapterWithRetry(
-          current,
-          chapter,
-          index,
-          pending.length
-        )
-        if (nextProject) {
-          current = nextProject
-          if (
-            !wasAnalyzed &&
-            current.memory.analyzedChapterIds.length > 0 &&
-            current.memory.analyzedChapterIds.length % 5 === 0
-          ) {
-            current = await compactMemoryAndSave(current, "auto")
+      for (
+        let batchStart = 0;
+        batchStart < pending.length;
+        batchStart += autoBatchCount
+      ) {
+        const batch = pending.slice(batchStart, batchStart + autoBatchCount)
+        for (const [batchIndex, chapter] of batch.entries()) {
+          const index = batchStart + batchIndex
+          const wasAnalyzed = current.memory.analyzedChapterIds.includes(
+            chapter.id
+          )
+          const nextProject = await analyzeChapterWithRetry(
+            current,
+            chapter,
+            index,
+            pending.length
+          )
+          if (nextProject) {
+            current = nextProject
+            if (
+              !wasAnalyzed &&
+              current.memory.analyzedChapterIds.length > 0 &&
+              current.memory.analyzedChapterIds.length % 5 === 0
+            ) {
+              current = await compactMemoryAndSave(current, "auto")
+            }
+          } else if (!shouldStopAnalyzeRef.current) {
+            hasSkippedChapter = true
           }
-        } else if (!shouldStopAnalyzeRef.current) {
-          hasSkippedChapter = true
+          setAnalysisProgress({ done: index + 1, total: pending.length })
+          if (shouldStopAnalyzeRef.current) {
+            setAnalysisActivity((activity) => ({
+              ...activity,
+              status: "stopping",
+            }))
+            toast("已暂停 AI 搜刮")
+            break
+          }
         }
-        setAnalysisProgress({ done: index + 1, total: pending.length })
         if (shouldStopAnalyzeRef.current) {
-          setAnalysisActivity((activity) => ({
-            ...activity,
-            status: "stopping",
-          }))
-          toast("已暂停 AI 搜刮")
           break
         }
       }
@@ -3802,7 +3814,7 @@ function ChapterAnalyzeSelect({
                       ) : null}
                     </span>
                     <span className="min-w-0 flex-1 truncate">
-                      {chapter.index}. {chapter.title}
+                      第 {chapter.index} 章
                     </span>
                     <Badge variant={analyzed ? "outline" : "secondary"}>
                       {analyzed ? "已搜刮" : "未搜刮"}
@@ -3836,7 +3848,7 @@ function selectChapterRange(
 function formatChapterPreview(chapters: NovelProject["chapters"]) {
   const preview = chapters
     .slice(0, 3)
-    .map((chapter) => `${chapter.index}. ${chapter.title}`)
+    .map((chapter) => `第 ${chapter.index} 章`)
     .join("、")
 
   return chapters.length > 3 ? `${preview} ...` : preview
