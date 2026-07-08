@@ -4224,6 +4224,30 @@ function AiRunPanel({
   )
 }
 
+function useCloseOnOutsideClick(
+  open: boolean,
+  rootRef: { current: HTMLElement | null },
+  onClose: () => void
+) {
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target
+      if (target instanceof Node && rootRef.current?.contains(target)) {
+        return
+      }
+
+      onClose()
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown)
+    return () => document.removeEventListener("pointerdown", handlePointerDown)
+  }, [onClose, open, rootRef])
+}
+
 function ChapterAnalyzeSelect({
   chapters,
   analyzedChapterIds,
@@ -4243,6 +4267,7 @@ function ChapterAnalyzeSelect({
   onChange: (chapterIds: string[]) => void
   onPickChapter: (chapterId: string) => void
 }) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const selectedSet = new Set(selectedIds)
   const selectedChapters = chapters.filter((chapter) =>
     selectedSet.has(chapter.id)
@@ -4251,8 +4276,16 @@ function ChapterAnalyzeSelect({
     .filter((chapter) => !analyzedChapterIds.has(chapter.id))
     .map((chapter) => chapter.id)
 
+  useCloseOnOutsideClick(open, rootRef, () => onOpenChange(false))
+
+  useEffect(() => {
+    if (disabled && open) {
+      onOpenChange(false)
+    }
+  }, [disabled, onOpenChange, open])
+
   return (
-    <div className="relative min-w-0 flex-1">
+    <div ref={rootRef} className="relative min-w-0 flex-1">
       <Button
         type="button"
         variant="outline"
@@ -4478,8 +4511,31 @@ function ChapterRunSummary({
   const [open, setOpen] = useState(false)
   const [side, setSide] = useState<"top" | "bottom">("bottom")
   const [openChapterId, setOpenChapterId] = useState("")
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const stats = getChapterRunStats(chapters)
+  const activityKey = [
+    chapters
+      .map((chapter) =>
+        [
+          chapter.id,
+          chapter.status,
+          chapter.attempts.length,
+          chapter.attempts.at(-1)?.status ?? "",
+        ].join(":")
+      )
+      .join("|"),
+    compactions
+      .map((compact) => [compact.id, compact.status].join(":"))
+      .join("|"),
+  ].join("||")
+
+  useCloseOnOutsideClick(open, rootRef, () => setOpen(false))
+
+  useEffect(() => {
+    setOpen(false)
+    setOpenChapterId("")
+  }, [activityKey])
 
   if (chapters.length === 0 && compactions.length === 0) {
     return null
@@ -4495,7 +4551,7 @@ function ChapterRunSummary({
   }
 
   return (
-    <div className="relative">
+    <div ref={rootRef} className="relative">
       <Button ref={buttonRef} variant="outline" size="sm" onClick={toggleOpen}>
         <CheckCircle2Icon data-icon="inline-start" />
         成功 {stats.done}/{stats.total}
@@ -4667,13 +4723,33 @@ function AgentProgressList({
   onRetryAgent: (agentId: string, providerId?: string) => void
 }) {
   const [openResultAgentId, setOpenResultAgentId] = useState("")
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const activityKey = agents
+    .map((agent) =>
+      [
+        agent.id,
+        agent.status,
+        agent.startedAt,
+        agent.finishedAt,
+        agent.elapsedMs,
+      ].join(":")
+    )
+    .join("|")
+
+  useCloseOnOutsideClick(Boolean(openResultAgentId), rootRef, () =>
+    setOpenResultAgentId("")
+  )
+
+  useEffect(() => {
+    setOpenResultAgentId("")
+  }, [activityKey])
 
   if (agents.length === 0) {
     return null
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={rootRef} className="flex flex-col gap-2">
       {agents.map((agent) => {
         const running = agent.status === "running"
         const elapsed = running
