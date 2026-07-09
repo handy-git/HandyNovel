@@ -263,6 +263,12 @@ const chapterAgentKeys: ChapterAgentKey[] = [
   "setting",
   "style",
 ]
+const continuationAgentOrder: ContinuationAgentKey[] = [
+  "continuePlan",
+  "continueDraft",
+  "continueReview",
+  "continueRevise",
+]
 
 type AnalysisRunStats = {
   count: number
@@ -984,7 +990,7 @@ export function NovelWorkbench() {
 
     const upload = workspaceSettings.upload
     if (!upload.url.trim() || !upload.apiKey.trim()) {
-      toast.error("请先在 AI 中配置上传接口和 API Key")
+      toast.error("上传失败")
       return
     }
 
@@ -993,7 +999,7 @@ export function NovelWorkbench() {
       selectedIds.has(chapter.id)
     )
     if (chapters.length === 0) {
-      toast.warning("请选择要上传的章节")
+      toast.error("上传失败")
       return
     }
 
@@ -1030,22 +1036,16 @@ export function NovelWorkbench() {
           ),
         }
         updateProject({ chapters: currentProject.chapters })
-        toast.success(
-          `已上传 ${index + 1}/${chapters.length}：${chapter.title}`
-        )
       }
       if (uploadedIds.length > 0) {
         await saveProject(currentProject, false)
+        toast.success("上传成功")
       }
-    } catch (error) {
+    } catch {
       if (uploadedIds.length > 0) {
         await saveProject(currentProject, false)
       }
-      toast.error(
-        error instanceof Error
-          ? `${error.message}，已停止后续上传`
-          : "章节上传失败，已停止后续上传"
-      )
+      toast.error("上传失败")
     } finally {
       setIsUploading(false)
     }
@@ -1224,11 +1224,8 @@ export function NovelWorkbench() {
         )
         await triggerWebDAVSync()
       }
-    } catch (error) {
+    } catch {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.error(
-        error instanceof Error ? error.message : "AI 搜刮失败，本批次结果未保存"
-      )
     } finally {
       setIsAnalyzing(false)
       setIsAnalyzeStopping(false)
@@ -1290,7 +1287,6 @@ export function NovelWorkbench() {
         skipped: true,
       })
       markChapterBatchSkipped(chapters.map((chapter) => chapter.id))
-      toast.error(`${chapterLabel} 可用模型均失败，已跳过`)
       if (total === 1) {
         throw new Error(`${chapterLabel} 可用模型均失败，本批次结果未保存`)
       }
@@ -2496,7 +2492,6 @@ export function NovelWorkbench() {
           { inputTokens }
         )
       }
-      toast.error(error instanceof Error ? error.message : "Agent 重试失败")
     }
   }
 
@@ -2653,9 +2648,6 @@ export function NovelWorkbench() {
               retryMax: providers.length,
             }),
           }))
-          toast.error(
-            `${lastMessage}，${Math.ceil(retryDelayMs / 1000)} 秒后重试`
-          )
           await waitAgentRetry("memoryCompact", nextRetryAt)
         }
       }
@@ -2679,7 +2671,6 @@ export function NovelWorkbench() {
           retryProviderName: "",
         }),
       }))
-      toast.error(lastMessage)
       return current
     } finally {
       setIsCompacting(false)
@@ -2754,9 +2745,6 @@ export function NovelWorkbench() {
       void triggerWebDAVSync()
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.warning(
-        error instanceof Error ? error.message : "AI 续写中断，已保存完成的章节"
-      )
     } finally {
       setIsWriting(false)
     }
@@ -3036,11 +3024,6 @@ export function NovelWorkbench() {
             providers.length,
             error
           )
-          toast.error(
-            `${error instanceof Error ? error.message : "AI 续写失败"}，${Math.ceil(
-              retryDelayMs / 1000
-            )} 秒后重试`
-          )
           await waitAgentRetry(retryAgentId, nextRetryAt)
           continue
         }
@@ -3051,14 +3034,6 @@ export function NovelWorkbench() {
           providers.length || 1
         )
       }
-    }
-
-    if (lastError) {
-      toast.error(
-        lastError instanceof Error
-          ? lastError.message
-          : "AI 续写失败，已使用本地续写"
-      )
     }
 
     const fallback = buildContinuation(current, content)
@@ -3093,7 +3068,11 @@ export function NovelWorkbench() {
       (agent) => agent.id === event.agent
     )
     const now = Date.now()
-    const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+    const baseAgents =
+      status === "running"
+        ? resetContinuationAgentsAfter(analysisAgentsRef.current, event.agent)
+        : analysisAgentsRef.current
+    const nextAgents = upsertAgentStatus(baseAgents, {
       id: event.agent,
       label: event.label ?? getContinuationAgentLabel(event.agent),
       description:
@@ -3170,6 +3149,21 @@ export function NovelWorkbench() {
       ...activity,
       agents: nextAgents,
     }))
+  }
+
+  function resetContinuationAgentsAfter(
+    agents: AnalysisAgentStatus[],
+    agentId: ContinuationAgentKey
+  ) {
+    const currentIndex = continuationAgentOrder.indexOf(agentId)
+
+    return agents.filter((agent) => {
+      if (!isContinuationAgentKey(agent.id)) {
+        return true
+      }
+
+      return continuationAgentOrder.indexOf(agent.id) <= currentIndex
+    })
   }
 
   function finishContinuationAgentRetries(
