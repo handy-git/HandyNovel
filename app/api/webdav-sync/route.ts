@@ -1,14 +1,32 @@
 import { NextResponse } from "next/server"
+import { z } from "zod"
 import { getAppSettings, saveAppSettings } from "@/lib/app-settings"
 import { testConnection, syncWorkspace } from "@/lib/webdav"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import fs from "fs-extra"
 import path from "path"
 
-export async function POST() {
-  const settings = await getAppSettings()
+const webdavSchema = z.object({
+  enabled: z.boolean().optional().default(true),
+  url: z.string(),
+  username: z.string(),
+  password: z.string(),
+})
 
-  if (!settings.webdav.url || !settings.webdav.username || !settings.webdav.password) {
+export async function POST(request: Request) {
+  const settings = await getAppSettings()
+  const json = await readJson(request)
+  const parsed = webdavSchema.safeParse(json?.webdav)
+  const webdav = parsed.success ? normalizeWebDAV(parsed.data) : settings.webdav
+
+  if (!webdav.enabled) {
+    return NextResponse.json({
+      success: false,
+      message: "WebDAV 同步已禁用",
+    })
+  }
+
+  if (!hasWebDAVConfig(webdav)) {
     return NextResponse.json(
       { success: false, message: "请先配置 WebDAV" },
       { status: 400 }
@@ -39,6 +57,7 @@ export async function POST() {
 
   await saveAppSettings({
     ...settings,
+    webdav,
     webdavSync: {
       ...settings.webdavSync,
       lastSyncStatus: "syncing",
@@ -48,13 +67,14 @@ export async function POST() {
 
   try {
     const result = await syncWorkspace(
-      settings.webdav,
+      webdav,
       workspaceState.workspacePath,
       workspaceName
     )
 
     await saveAppSettings({
       ...settings,
+      webdav,
       webdavSync: {
         lastSyncTime: result.timestamp,
         lastSyncStatus: result.success ? "success" : "error",
@@ -68,6 +88,7 @@ export async function POST() {
 
     await saveAppSettings({
       ...settings,
+      webdav,
       webdavSync: {
         ...settings.webdavSync,
         lastSyncStatus: "error",
@@ -85,7 +106,11 @@ export async function POST() {
 export async function GET() {
   const settings = await getAppSettings()
 
-  if (!settings.webdav.url) {
+  if (!settings.webdav.enabled) {
+    return NextResponse.json({ connected: false, message: "WebDAV 同步已禁用" })
+  }
+
+  if (!hasWebDAVConfig(settings.webdav)) {
     return NextResponse.json({ connected: false, message: "未配置 WebDAV" })
   }
 
@@ -95,4 +120,24 @@ export async function GET() {
     connected,
     syncState: settings.webdavSync,
   })
+}
+
+async function readJson(request: Request) {
+  try {
+    return await request.json()
+  } catch {
+    return null
+  }
+}
+
+function normalizeWebDAV(webdav: z.infer<typeof webdavSchema>) {
+  return {
+    ...webdav,
+    url: webdav.url.trim(),
+    username: webdav.username.trim(),
+  }
+}
+
+function hasWebDAVConfig(webdav: z.infer<typeof webdavSchema>) {
+  return Boolean(webdav.url.trim() && webdav.username.trim() && webdav.password)
 }

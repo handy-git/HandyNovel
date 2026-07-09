@@ -178,7 +178,7 @@ export function normalizeProject(project: NovelProjectInput): NovelProject {
   return {
     ...project,
     memory: normalizeMemory(project.memory),
-    sourceChapterCount: project.sourceChapterCount || project.chapters.length,
+    sourceChapterCount: project.sourceChapterCount ?? project.chapters.length,
   }
 }
 

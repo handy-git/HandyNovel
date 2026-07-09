@@ -12,6 +12,19 @@ const providerSchema = z.object({
   enabled: z.boolean().optional().default(true),
 })
 
+const webdavSchema = z.object({
+  enabled: z.boolean().optional().default(true),
+  url: z.string(),
+  username: z.string(),
+  password: z.string(),
+})
+
+const webdavSyncSchema = z.object({
+  lastSyncTime: z.number(),
+  lastSyncStatus: z.enum(["idle", "syncing", "success", "error"]),
+  lastSyncMessage: z.string(),
+})
+
 const settingsSchema = z.object({
   providers: z.array(providerSchema),
   sceneProviderIds: sceneRecordSchema(),
@@ -22,6 +35,8 @@ const settingsSchema = z.object({
   analyzeChapterBatchCount: z.number().optional(),
   memoryCompactChapterInterval: z.number().optional(),
   analyzeRetryDelaySeconds: z.number().optional(),
+  webdav: webdavSchema.optional(),
+  webdavSync: webdavSyncSchema.optional(),
 })
 
 export async function GET() {

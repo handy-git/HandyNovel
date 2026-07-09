@@ -1,0 +1,89 @@
+import {
+  createClient,
+  defaultThinking,
+  fallbackMemory,
+  isProviderReady,
+  memoryCompactResponseSchema,
+  normalizeReturnedMemory,
+  parseAiJson,
+  type AiResponse,
+  type ProjectPayload,
+} from "@/lib/ai/shared"
+import { getProviderForScene } from "@/lib/app-settings"
+import { getWorkspaceSettings } from "@/lib/workspace-settings"
+
+export async function callMemoryCompact(project: ProjectPayload | undefined) {
+  const settings = await getWorkspaceSettings()
+  const provider = await getProviderForScene("memoryCompact")
+
+  if (!isProviderReady(provider)) {
+    throw new Error("未配置记忆梳理模型，请先检查场景绑定")
+  }
+
+  const client = await createClient("memoryCompact", provider)
+  const completion = await client.chat.completions.create({
+    ...defaultThinking,
+    model: provider.model,
+    temperature: 0.2,
+    messages: [
+      {
+        role: "system",
+        content:
+          "你是小说项目记忆整理器，只梳理当前项目内部记忆。不要声称模仿任何现实作者。只输出 JSON。",
+      },
+      {
+        role: "user",
+        content: memoryCompactPrompt(project, settings.prompts.memoryCompact),
+      },
+    ],
+  })
+  const content = completion.choices[0]?.message?.content
+
+  if (!content) {
+    throw new Error("记忆梳理返回为空，请稍后重试")
+  }
+
+  const data = memoryCompactResponseSchema.parse(
+    parseAiJson(content, "记忆梳理")
+  )
+
+  return {
+    ...data,
+    memory: normalizeReturnedMemory(data.memory),
+  } satisfies AiResponse
+}
+
+function memoryCompactPrompt(
+  project: ProjectPayload | undefined,
+  prompt: string
+) {
+  const memory = project?.memory ?? fallbackMemory
+
+  return [
+    prompt,
+    "任务：梳理当前项目记忆，去重、合并近义条目、压缩过长内容，保留长期影响续写的信息。",
+    "不要删除 analyzedChapterIds，不要新增章节事实；只整理已有记忆。角色 id 尽量保持稳定。",
+    "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
+    "最近章节仅用于判断 lastSeen 和状态，不要当成新分析任务：",
+    JSON.stringify(project?.recentChapters ?? [], null, 2).slice(0, 12000),
+    "当前完整记忆：",
+    JSON.stringify(memory, null, 2).slice(0, 36000),
+    "请只输出以下 JSON：",
+    "{",
+    '  "mode": "memoryCompact",',
+    '  "memory": {',
+    '    "summary": "全局状态，120字内",',
+    '    "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
+    '    "characters": [{ "id": "稳定短标识", "name": "角色名", "aliases": ["别名"], "role": "定位", "summary": "人物设定摘要", "appearance": "外貌", "personality": "性格", "motivation": "动机", "relationships": ["关系"], "abilities": ["能力/资源"], "status": "当前状态", "firstSeen": "首次出现章节", "lastSeen": "最近出现章节", "notes": ["备注"] }],',
+    '    "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 3 }],',
+    '    "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
+    '    "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "进行中", "importance": 4 }],',
+    '    "goldenFinger": [{ "text": "金手指/系统/特殊能力", "firstSeen": "首次章节", "lastSeen": "最近使用章节", "status": "进行中", "importance": 5 }],',
+    '    "worldbuilding": [{ "text": "世界观/势力/规则", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 4 }],',
+    '    "constraints": [{ "text": "续写约束", "firstSeen": "首次章节", "lastSeen": "最近确认章节", "status": "进行中", "importance": 5 }],',
+    '    "analyzedChapterIds": ["已分析章节 id"]',
+    "  },",
+    '  "note": "简短状态"',
+    "}",
+  ].join("\n")
+}

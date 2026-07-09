@@ -22,6 +22,7 @@ export type SceneKey =
   | "continue"
 
 export type WebDAVConfig = {
+  enabled: boolean
   url: string
   username: string
   password: string
@@ -183,6 +184,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
         ? settings.analyzeRetryDelaySeconds
         : fallback.analyzeRetryDelaySeconds,
     webdav: {
+      enabled: settings.webdav?.enabled ?? fallback.webdav.enabled,
       url: settings.webdav?.url ?? fallback.webdav.url,
       username: settings.webdav?.username ?? fallback.webdav.username,
       password: settings.webdav?.password ?? fallback.webdav.password,
@@ -225,6 +227,7 @@ function defaultSettings(): AppSettings {
     memoryCompactChapterInterval: 5,
     analyzeRetryDelaySeconds: 10,
     webdav: {
+      enabled: true,
       url: "",
       username: "",
       password: "",

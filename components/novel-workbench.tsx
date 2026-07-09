@@ -413,6 +413,7 @@ const defaultSettings: AppSettings = {
   memoryCompactChapterInterval: 5,
   analyzeRetryDelaySeconds: 10,
   webdav: {
+    enabled: true,
     url: "",
     username: "",
     password: "",
@@ -490,6 +491,7 @@ export function NovelWorkbench() {
   const lastAnalyzeProviderOverrideRef = useRef<string | undefined>(undefined)
   const [isWriting, setIsWriting] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
+  const [isDeletingChapters, setIsDeletingChapters] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isSavingSettings, setIsSavingSettings] = useState(false)
   const [isChoosingWorkspace, setIsChoosingWorkspace] = useState(false)
@@ -525,7 +527,12 @@ export function NovelWorkbench() {
   }, 800)
 
   async function triggerWebDAVSync() {
-    if (!settings.webdav.url || !settings.webdav.username || !settings.webdav.password) {
+    if (
+      !settings.webdav.enabled ||
+      !settings.webdav.url ||
+      !settings.webdav.username ||
+      !settings.webdav.password
+    ) {
       return
     }
 
@@ -539,7 +546,11 @@ export function NovelWorkbench() {
     }))
 
     try {
-      const res = await fetch("/api/webdav-sync", { method: "POST" })
+      const res = await fetch("/api/webdav-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ webdav: settings.webdav }),
+      })
       const data = await res.json()
 
       if (data.success) {
@@ -870,7 +881,9 @@ export function NovelWorkbench() {
         throw new Error("settings save failed")
       }
       const data = (await response.json()) as AppSettings
-      setSettings(data)
+      if (showToast) {
+        setSettings(data)
+      }
       if (showToast) {
         toast.success("设置已保存到全局配置")
       }
@@ -978,6 +991,80 @@ export function NovelWorkbench() {
       )
     } finally {
       setIsUploading(false)
+    }
+  }
+
+  async function deleteChapters(chapterIds: string[]) {
+    if (!project || isDeletingChapters || isWriting || isAnalyzing) {
+      return
+    }
+
+    const deleteIds = new Set(chapterIds)
+    const chapters = project.chapters.filter((chapter) =>
+      deleteIds.has(chapter.id)
+    )
+    if (chapters.length === 0) {
+      toast.warning("请选择要删除的章节")
+      return
+    }
+
+    const remainingChapters = project.chapters.filter(
+      (chapter) => !deleteIds.has(chapter.id)
+    )
+    if (remainingChapters.length === 0) {
+      toast.error("至少保留一章")
+      return
+    }
+
+    const confirmed = window.confirm(
+      chapters.length === 1
+        ? `确定删除「${chapters[0].title}」吗？`
+        : `确定删除选中的 ${chapters.length} 章吗？`
+    )
+    if (!confirmed) {
+      return
+    }
+
+    const firstDeletedIndex = project.chapters.findIndex((chapter) =>
+      deleteIds.has(chapter.id)
+    )
+    const nextActiveChapterId = deleteIds.has(project.activeChapterId)
+      ? remainingChapters[
+          Math.min(Math.max(firstDeletedIndex, 0), remainingChapters.length - 1)
+        ]?.id || remainingChapters[0].id
+      : project.activeChapterId
+    const sourceChapterIds = new Set(
+      project.chapters
+        .slice(0, project.sourceChapterCount ?? project.chapters.length)
+        .map((chapter) => chapter.id)
+    )
+    const nextProject: NovelProject = {
+      ...project,
+      chapters: remainingChapters,
+      sourceChapterCount: remainingChapters.filter((chapter) =>
+        sourceChapterIds.has(chapter.id)
+      ).length,
+      activeChapterId: nextActiveChapterId,
+      memory: {
+        ...project.memory,
+        analyzedChapterIds: project.memory.analyzedChapterIds.filter(
+          (chapterId) => !deleteIds.has(chapterId)
+        ),
+      },
+      updatedAt: new Date().toISOString(),
+    }
+
+    setIsDeletingChapters(true)
+    try {
+      const savedProject = await saveProject(nextProject, false)
+      if (savedProject !== nextProject) {
+        setSelectedChapterIds((current) =>
+          current.filter((chapterId) => !deleteIds.has(chapterId))
+        )
+        toast.success(`已删除 ${chapters.length} 章`)
+      }
+    } finally {
+      setIsDeletingChapters(false)
     }
   }
 
@@ -1092,7 +1179,7 @@ export function NovelWorkbench() {
         toast.success(
           hasSkippedChapter ? "逐章搜刮完成，部分章节已跳过" : "逐章搜刮完成"
         )
-        void triggerWebDAVSync()
+        await triggerWebDAVSync()
       }
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
@@ -2156,6 +2243,17 @@ export function NovelWorkbench() {
     saveSettingsLater(next)
   }
 
+  function updateWebDAVSyncState(syncState: WebDAVSyncState) {
+    setSettings((prev) => {
+      const next = {
+        ...prev,
+        webdavSync: syncState,
+      }
+      saveSettingsLater(next)
+      return next
+    })
+  }
+
   function updateWorkspaceSettings(next: WorkspaceSettings) {
     setWorkspaceSettings(next)
     saveWorkspaceSettingsLater(next)
@@ -2439,6 +2537,7 @@ export function NovelWorkbench() {
           isSaving={isSavingSettings}
           onTabChange={setSettingsTab}
           onChange={updateSettings}
+          onWebDAVSyncChange={updateWebDAVSyncState}
           onSave={() => void saveSettings()}
         />
       ) : (
@@ -2467,11 +2566,15 @@ export function NovelWorkbench() {
               selectedChapterIds={selectedChapterIds}
               order={chapterOrder}
               activeTab={mainTab}
-              isChapterSelectDisabled={isWriting || isUploading}
+              isChapterSelectDisabled={
+                isWriting || isUploading || isDeletingChapters
+              }
               isUploading={isUploading}
+              isDeletingChapters={isDeletingChapters}
               onSelect={selectChapter}
               onSelectionChange={setSelectedChapterIds}
               onUploadChapters={(chapterIds) => void uploadChapters(chapterIds)}
+              onDeleteChapters={(chapterIds) => void deleteChapters(chapterIds)}
               onOrderChange={setChapterOrder}
               onOpenWorkspace={() => void openProjectWorkspace()}
               onOpenSettings={() => setMainTab("settings")}
@@ -3272,9 +3375,11 @@ function ProjectPanel({
   activeTab,
   isChapterSelectDisabled,
   isUploading,
+  isDeletingChapters,
   onSelect,
   onSelectionChange,
   onUploadChapters,
+  onDeleteChapters,
   onOrderChange,
   onOpenWorkspace,
   onOpenSettings,
@@ -3286,9 +3391,11 @@ function ProjectPanel({
   activeTab: MainTab
   isChapterSelectDisabled: boolean
   isUploading: boolean
+  isDeletingChapters: boolean
   onSelect: (chapterId: string) => void
   onSelectionChange: (chapterIds: string[]) => void
   onUploadChapters: (chapterIds: string[]) => void
+  onDeleteChapters: (chapterIds: string[]) => void
   onOrderChange: (order: "asc" | "desc") => void
   onOpenWorkspace: () => void
   onOpenSettings: () => void
@@ -3379,15 +3486,32 @@ function ProjectPanel({
   }
 
   function uploadSelected() {
-    if (!menu) {
+    const chapterIds = getMenuChapterIds()
+    if (chapterIds.length === 0) {
       return
+    }
+    setMenu(null)
+    onUploadChapters(chapterIds)
+  }
+
+  function deleteSelected() {
+    const chapterIds = getMenuChapterIds()
+    if (chapterIds.length === 0) {
+      return
+    }
+    setMenu(null)
+    onDeleteChapters(chapterIds)
+  }
+
+  function getMenuChapterIds() {
+    if (!menu) {
+      return []
     }
 
     const chapterIds = selectedIds.has(menu.chapterId)
       ? selectedChapterIds
       : [menu.chapterId]
-    setMenu(null)
-    onUploadChapters(sortChapterIds(project, chapterIds))
+    return sortChapterIds(project, chapterIds)
   }
 
   return (
@@ -3483,7 +3607,7 @@ function ProjectPanel({
             variant="ghost"
             size="sm"
             className="w-full justify-start"
-            disabled={isUploading}
+            disabled={isUploading || isDeletingChapters}
             onClick={uploadSelected}
           >
             {isUploading ? (
@@ -3492,6 +3616,20 @@ function ProjectPanel({
               <UploadIcon data-icon="inline-start" />
             )}
             上传
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start text-destructive hover:text-destructive"
+            disabled={isUploading || isDeletingChapters}
+            onClick={deleteSelected}
+          >
+            {isDeletingChapters ? (
+              <Loader2Icon data-icon="inline-start" />
+            ) : (
+              <Trash2Icon data-icon="inline-start" />
+            )}
+            删除
           </Button>
         </div>
       ) : null}
@@ -3577,10 +3715,9 @@ function AiPanel({
   onAnalyzeChapter: (chapterIds: string[]) => void
   syncState?: WebDAVSyncState
 }) {
-  const [showWritingSettings, setShowWritingSettings] = useState(false)
-  const [showAnalyzeSettings, setShowAnalyzeSettings] = useState(false)
-  const [showPromptSettings, setShowPromptSettings] = useState(false)
-  const [showUploadSettings, setShowUploadSettings] = useState(false)
+  const [openSettingsPanel, setOpenSettingsPanel] = useState<
+    "" | "analyze" | "writing" | "prompt" | "upload"
+  >("")
   const [showUploadKey, setShowUploadKey] = useState(false)
   const [showFocusCharacters, setShowFocusCharacters] = useState(false)
   const [showAnalyzeChapterSelect, setShowAnalyzeChapterSelect] =
@@ -3617,6 +3754,13 @@ function AiPanel({
   const focusCharacterIds = (settings.focusCharacterIds ?? []).filter((id) =>
     availableFocusCharacterIds.has(id)
   )
+  const analyzeChapterDisabled =
+    isWriting ||
+    isAnalyzing ||
+    isCompacting ||
+    selectedSourceChapterIds.length === 0
+  const analyzeChapterInputDisabled =
+    isWriting || isAnalyzing || isCompacting || sourceChapters.length === 0
 
   useEffect(() => {
     setSelectedAnalyzeChapterIds(
@@ -3671,6 +3815,12 @@ function AiPanel({
     setAnalyzeChapterCount(chapterIds.length || 1)
   }
 
+  function toggleSettingsPanel(
+    panel: "analyze" | "writing" | "prompt" | "upload"
+  ) {
+    setOpenSettingsPanel((current) => (current === panel ? "" : panel))
+  }
+
   return (
     <aside className="flex h-full flex-col">
       <div className="flex flex-col gap-3 border-b p-4">
@@ -3681,7 +3831,7 @@ function AiPanel({
               搜刮项目记忆，并根据沉淀设定续写下一章
             </p>
           </div>
-          <div className="flex shrink-0 gap-2">
+          <div className="flex min-w-0 flex-wrap justify-end gap-2">
             {isAnalyzing ? (
               <Button variant="outline" onClick={onPauseAnalyze}>
                 {isAnalyzeStopping ? (
@@ -3731,6 +3881,59 @@ function AiPanel({
               )}
               梳理记忆
             </Button>
+            <ChapterAnalyzeSelect
+              chapters={sourceChapters}
+              analyzedChapterIds={analyzedChapterIds}
+              selectedIds={selectedSourceChapterIds}
+              open={showAnalyzeChapterSelect}
+              disabled={analyzeChapterInputDisabled}
+              onOpenChange={setShowAnalyzeChapterSelect}
+              onChange={updateSelectedAnalyzeChapters}
+              onPickChapter={pickAnalyzeChapter}
+            />
+            <div
+              className={cn(
+                "inline-flex h-10 shrink-0 items-center overflow-hidden rounded-md border bg-background text-sm shadow-xs transition-colors",
+                analyzeChapterDisabled
+                  ? "cursor-not-allowed opacity-50"
+                  : "hover:bg-accent hover:text-accent-foreground"
+              )}
+            >
+              <button
+                type="button"
+                className="flex h-full items-center gap-1.5 px-3 disabled:cursor-not-allowed"
+                disabled={analyzeChapterDisabled}
+                onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
+              >
+                <BotIcon data-icon="inline-start" />
+                搜刮
+              </button>
+              <Input
+                aria-label="搜刮章节数"
+                className="h-7 w-10 rounded-sm border-x border-y-0 px-1 text-center shadow-none focus-visible:ring-1"
+                type="number"
+                min={1}
+                max={Math.max(1, sourceChapters.length)}
+                value={analyzeChapterCount}
+                disabled={analyzeChapterInputDisabled}
+                onChange={(event) =>
+                  updateAnalyzeChapterCount(Number(event.target.value) || 1)
+                }
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !analyzeChapterDisabled) {
+                    onAnalyzeChapter(selectedSourceChapterIds)
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="h-full px-3 disabled:cursor-not-allowed"
+                disabled={analyzeChapterDisabled}
+                onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
+              >
+                章
+              </button>
+            </div>
           </div>
         </div>
         {isAnalyzing ? (
@@ -3743,48 +3946,11 @@ function AiPanel({
           />
         ) : null}
         <div className="flex gap-2">
-          <ChapterAnalyzeSelect
-            chapters={sourceChapters}
-            analyzedChapterIds={analyzedChapterIds}
-            selectedIds={selectedSourceChapterIds}
-            open={showAnalyzeChapterSelect}
-            disabled={isWriting || isAnalyzing || sourceChapters.length === 0}
-            onOpenChange={setShowAnalyzeChapterSelect}
-            onChange={updateSelectedAnalyzeChapters}
-            onPickChapter={pickAnalyzeChapter}
-          />
-          <Input
-            aria-label="搜刮章节数"
-            className="w-20"
-            type="number"
-            min={1}
-            max={Math.max(1, sourceChapters.length)}
-            value={analyzeChapterCount}
-            disabled={isWriting || isAnalyzing || sourceChapters.length === 0}
-            onChange={(event) =>
-              updateAnalyzeChapterCount(Number(event.target.value) || 1)
-            }
-          />
           <Button
             variant="outline"
-            disabled={
-              isWriting ||
-              isAnalyzing ||
-              isCompacting ||
-              selectedSourceChapterIds.length === 0
-            }
-            onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
+            onClick={() => toggleSettingsPanel("analyze")}
           >
-            <BotIcon data-icon="inline-start" />
-            搜刮 {selectedSourceChapterIds.length || analyzeChapterCount} 章
-          </Button>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => setShowAnalyzeSettings((current) => !current)}
-          >
-            {showAnalyzeSettings ? (
+            {openSettingsPanel === "analyze" ? (
               <ChevronDownIcon data-icon="inline-start" />
             ) : (
               <ChevronRightIcon data-icon="inline-start" />
@@ -3793,9 +3959,9 @@ function AiPanel({
           </Button>
           <Button
             variant="outline"
-            onClick={() => setShowWritingSettings((current) => !current)}
+            onClick={() => toggleSettingsPanel("writing")}
           >
-            {showWritingSettings ? (
+            {openSettingsPanel === "writing" ? (
               <ChevronDownIcon data-icon="inline-start" />
             ) : (
               <ChevronRightIcon data-icon="inline-start" />
@@ -3804,9 +3970,9 @@ function AiPanel({
           </Button>
           <Button
             variant="outline"
-            onClick={() => setShowPromptSettings((current) => !current)}
+            onClick={() => toggleSettingsPanel("prompt")}
           >
-            {showPromptSettings ? (
+            {openSettingsPanel === "prompt" ? (
               <ChevronDownIcon data-icon="inline-start" />
             ) : (
               <ChevronRightIcon data-icon="inline-start" />
@@ -3815,21 +3981,21 @@ function AiPanel({
           </Button>
           <Button
             variant="outline"
-            onClick={() => setShowUploadSettings((current) => !current)}
+            onClick={() => toggleSettingsPanel("upload")}
           >
-            {showUploadSettings ? (
+            {openSettingsPanel === "upload" ? (
               <ChevronDownIcon data-icon="inline-start" />
             ) : (
               <ChevronRightIcon data-icon="inline-start" />
             )}
-            上传配置
+            上传设置
           </Button>
         </div>
       </div>
       <div className="min-h-0 flex-1 p-4">
         <ScrollArea className="h-full">
           <div className="flex flex-col gap-3">
-            {showAnalyzeSettings ? (
+            {openSettingsPanel === "analyze" ? (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">AI 搜刮设置</CardTitle>
@@ -3899,7 +4065,7 @@ function AiPanel({
                 </CardContent>
               </Card>
             ) : null}
-            {showWritingSettings ? (
+            {openSettingsPanel === "writing" ? (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">续写设置</CardTitle>
@@ -3982,7 +4148,7 @@ function AiPanel({
                 </CardContent>
               </Card>
             ) : null}
-            {showPromptSettings ? (
+            {openSettingsPanel === "prompt" ? (
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">提示词设置</CardTitle>
@@ -4004,10 +4170,10 @@ function AiPanel({
                 </CardContent>
               </Card>
             ) : null}
-            {showUploadSettings ? (
+            {openSettingsPanel === "upload" ? (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-sm">上传配置</CardTitle>
+                  <CardTitle className="text-sm">上传设置</CardTitle>
                   <CardDescription>章节上传接口和 X-Api-Key。</CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -4371,12 +4537,13 @@ function ChapterAnalyzeSelect({
       const above = rect.top - gap - viewportPadding
       const openUp = below < 320 && above > below
       const availableHeight = openUp ? above : below
-      const maxHeight = Math.min(420, Math.max(120, availableHeight))
+      const maxHeight = Math.min(360, Math.max(120, availableHeight - 104))
+      const panelHeight = maxHeight + 104
 
       setPanelStyle({
         left,
         top: openUp
-          ? Math.max(viewportPadding, rect.top - gap - maxHeight)
+          ? Math.max(viewportPadding, rect.top - gap - panelHeight)
           : rect.bottom + gap,
         width,
         maxHeight,
@@ -4412,25 +4579,20 @@ function ChapterAnalyzeSelect({
   }, [disabled, onOpenChange, open])
 
   return (
-    <div ref={rootRef} className="relative min-w-0 flex-1">
+    <div ref={rootRef} className="relative shrink-0">
       <Button
         ref={buttonRef}
         type="button"
         variant="outline"
-        className="h-10 w-full justify-between rounded-md bg-background px-3"
+        className="h-10 w-[6.5rem] justify-between rounded-md bg-background px-3"
         disabled={disabled}
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="flex min-w-0 flex-col items-start text-left">
-          <span className="max-w-full truncate text-sm">
-            {selectedChapters.length > 0
-              ? formatChapterPreview(selectedChapters)
-              : "选择章节"}
-          </span>
-          <span className="text-[0.68rem] leading-3 text-muted-foreground">
-            已选 {selectedChapters.length} / {chapters.length}
-          </span>
+        <span className="min-w-0 truncate text-sm">
+          {selectedChapters[0]
+            ? `第 ${selectedChapters[0].index} 章`
+            : "选章节"}
         </span>
         {open ? (
           <ChevronDownIcon data-icon="inline-end" />
@@ -4486,7 +4648,10 @@ function ChapterAnalyzeSelect({
               清空
             </Button>
           </div>
-          <ScrollArea style={{ maxHeight: panelStyle.maxHeight }}>
+          <ScrollArea
+            className="overflow-hidden"
+            style={{ height: panelStyle.maxHeight }}
+          >
             <div ref={listRef} className="flex flex-col gap-1 p-2">
               {chapters.map((chapter) => {
                 const analyzed = analyzedChapterIds.has(chapter.id)
@@ -4928,6 +5093,28 @@ function AgentProgressList({
           : agent.elapsedMs
             ? formatDuration(agent.elapsedMs)
             : "--"
+        const chapterAgentId =
+          running && isChapterAgentKey(agent.id)
+            ? agent.id
+            : undefined
+        const workingProvider =
+          chapterAgentId
+            ? providers.find(
+                (provider) =>
+                  provider.id ===
+                  getAgentProviderId(
+                    chapterAgentId,
+                    sceneProviderIds,
+                    providers
+                  )
+              )
+            : undefined
+        const workingModelName =
+          workingProvider?.model ||
+          (workingProvider ? getProviderName(workingProvider) : "")
+        const workingText = workingModelName
+          ? `${workingModelName} 模型工作中...`
+          : "AI 模型工作中..."
 
         return (
           <div
@@ -4938,14 +5125,25 @@ function AgentProgressList({
             )}
           >
             <div className="flex items-center justify-between gap-3 px-3 py-2">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium">
                   {agent.label}
                 </div>
-                <div className="truncate text-xs text-muted-foreground">
-                  {agent.detail || agent.description}
+                <div
+                  className={cn(
+                    "truncate text-xs text-muted-foreground",
+                    running ? "sm:hidden" : ""
+                  )}
+                >
+                  {running ? workingText : agent.detail || agent.description}
                 </div>
               </div>
+              {running ? (
+                <div className="hidden min-w-32 flex-1 items-center justify-center gap-1 text-xs text-muted-foreground sm:flex">
+                  <Loader2Icon className="size-3 shrink-0 motion-safe:animate-spin" />
+                  <span className="truncate">{workingText}</span>
+                </div>
+              ) : null}
               <div className="flex shrink-0 items-center gap-2">
                 <span className="relative">
                   <button
@@ -5942,6 +6140,7 @@ function SettingsPanel({
   isSaving,
   onTabChange,
   onChange,
+  onWebDAVSyncChange,
   onSave,
 }: {
   settings: AppSettings
@@ -5949,6 +6148,7 @@ function SettingsPanel({
   isSaving: boolean
   onTabChange: (tab: SettingsTab) => void
   onChange: (settings: AppSettings) => void
+  onWebDAVSyncChange: (syncState: WebDAVSyncState) => void
   onSave: () => void
 }) {
   const [editingProviderId, setEditingProviderId] = useState(
@@ -6483,7 +6683,11 @@ function SettingsPanel({
 
         <TabsContent value="webdav" className="min-w-0">
           <ScrollArea className="h-full">
-            <WebDAVSettings settings={settings} onChange={onChange} />
+            <WebDAVSettings
+              settings={settings}
+              onChange={onChange}
+              onSyncStateChange={onWebDAVSyncChange}
+            />
           </ScrollArea>
         </TabsContent>
       </Tabs>

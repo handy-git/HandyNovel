@@ -34,6 +34,7 @@
       "output": "dist"
     },
     "beforeBuild": "scripts/skip-node-modules.cjs",
+    "afterPack": "scripts/copy-standalone-node-modules.cjs",
     "files": [
       "electron/**/*",
       ".next/standalone/**/*",
