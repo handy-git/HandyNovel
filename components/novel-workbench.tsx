@@ -422,7 +422,7 @@ const defaultSettings: AppSettings = {
   },
   prompts: {
     chapterAnalyze:
-      "逐章分析当前章节，只保留能长期影响续写的核心信息。基于当前记忆结构提取增量，不臆造未出现事实。输出 JSON，不要解释。",
+      "按批次分析当前章节内容，只保留能长期影响续写的核心信息。基于当前记忆结构提取合并增量，不臆造未出现事实。输出 JSON，不要解释。",
     plotAnalyze:
       "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
     timelineAnalyze:
@@ -1134,12 +1134,16 @@ export function NovelWorkbench() {
     )
     const retryDelayMs =
       Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
-    const pending =
+    const pendingCandidates =
       selectedIds.size > 0
         ? sourceChapters.filter((chapter) => selectedIds.has(chapter.id))
         : sourceChapters.filter(
             (chapter) => !project.memory.analyzedChapterIds.includes(chapter.id)
           )
+    const pending =
+      selectedIds.size > 0
+        ? pendingCandidates
+        : pendingCandidates.slice(0, autoBatchCount)
     if (pending.length === 0) {
       toast("没有待搜刮章节")
       return
@@ -1173,56 +1177,42 @@ export function NovelWorkbench() {
     let successfulAnalyzeSinceCompact = 0
 
     try {
-      for (
-        let batchStart = 0;
-        batchStart < pending.length;
-        batchStart += autoBatchCount
-      ) {
-        const batch = pending.slice(batchStart, batchStart + autoBatchCount)
-        for (const [batchIndex, chapter] of batch.entries()) {
-          const index = batchStart + batchIndex
-          const nextProject = await analyzeChapterWithRetry(
-            current,
-            chapter,
-            index,
-            pending.length,
-            retryDelayMs
-          )
-          if (nextProject) {
-            current = nextProject
-            successfulAnalyzeSinceCompact += 1
-            if (successfulAnalyzeSinceCompact >= compactInterval) {
-              current = await compactMemoryAndSave(current, "auto")
-              successfulAnalyzeSinceCompact = 0
-            }
-          } else if (!shouldStopAnalyzeRef.current) {
-            hasSkippedChapter = true
-          }
-          setAnalysisProgress({ done: index + 1, total: pending.length })
-          if (shouldStopAnalyzeRef.current) {
-            setAnalysisActivity((activity) => ({
-              ...activity,
-              status: "stopping",
-            }))
-            toast("已暂停 AI 搜刮")
-            break
-          }
+      const nextProject = await analyzeChapterBatchWithRetry(
+        current,
+        pending,
+        pending.length,
+        retryDelayMs
+      )
+      if (nextProject) {
+        current = nextProject
+        successfulAnalyzeSinceCompact += pending.length
+        setAnalysisProgress({ done: pending.length, total: pending.length })
+        if (successfulAnalyzeSinceCompact >= compactInterval) {
+          current = await compactMemoryAndSave(current, "auto")
+          successfulAnalyzeSinceCompact = 0
         }
-        if (shouldStopAnalyzeRef.current) {
-          break
-        }
+      } else if (!shouldStopAnalyzeRef.current) {
+        hasSkippedChapter = true
+        setAnalysisProgress({ done: pending.length, total: pending.length })
+      }
+      if (shouldStopAnalyzeRef.current) {
+        setAnalysisActivity((activity) => ({
+          ...activity,
+          status: "stopping",
+        }))
+        toast("已暂停 AI 搜刮")
       }
       if (!shouldStopAnalyzeRef.current) {
         setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
         toast.success(
-          hasSkippedChapter ? "逐章搜刮完成，部分章节已跳过" : "逐章搜刮完成"
+          hasSkippedChapter ? "AI 搜刮完成，部分章节已跳过" : "AI 搜刮完成"
         )
         await triggerWebDAVSync()
       }
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.error(
-        error instanceof Error ? error.message : "逐章搜刮失败，本章结果未保存"
+        error instanceof Error ? error.message : "AI 搜刮失败，本批次结果未保存"
       )
     } finally {
       setIsAnalyzing(false)
@@ -1232,10 +1222,9 @@ export function NovelWorkbench() {
     }
   }
 
-  async function analyzeChapterWithRetry(
+  async function analyzeChapterBatchWithRetry(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
-    index: number,
+    chapters: NovelProject["chapters"],
     total: number,
     retryDelayMs: number
   ) {
@@ -1248,24 +1237,23 @@ export function NovelWorkbench() {
     agentRetryNowRef.current = {}
     agentProviderAttemptsRef.current = {}
     setAnalysisError(null)
-    setAnalysisProgress({ done: index, total })
+    setAnalysisProgress({ done: 0, total })
 
     try {
-      return await analyzeChapterAndSave(current, chapter, retryDelayMs)
+      return await analyzeChapterBatchAndSave(current, chapters, retryDelayMs)
     } catch (error) {
       if (shouldStopAnalyzeRef.current) {
         return null
       }
 
-      const chapterLabel = getChapterLabel(chapter)
-      const message = cleanChapterError(
-        error instanceof Error ? error.message : "本章搜刮失败，结果未保存",
-        chapter,
-        chapterLabel
+      const chapterLabel = getChapterBatchLabel(chapters)
+      const message = cleanChapterBatchError(
+        error instanceof Error ? error.message : "本批次搜刮失败，结果未保存",
+        chapters
       )
-      const saved = await retryFailedAgentsForChapter(
+      const saved = await retryFailedAgentsForChapterBatch(
         current,
-        chapter,
+        chapters,
         retryDelayMs
       )
 
@@ -1285,22 +1273,25 @@ export function NovelWorkbench() {
         nextRetryAt: 0,
         skipped: true,
       })
-      markChapterSkipped(chapter.id)
+      markChapterBatchSkipped(chapters.map((chapter) => chapter.id))
       toast.error(`${chapterLabel} 可用模型均失败，已跳过`)
       if (total === 1) {
-        throw new Error(`${chapterLabel} 可用模型均失败，本章结果未保存`)
+        throw new Error(`${chapterLabel} 可用模型均失败，本批次结果未保存`)
       }
       return null
     }
   }
 
-  function startChapterAttempt(
-    chapter: NovelProject["chapters"][number],
+  function startChapterBatchAttempt(
+    chapters: NovelProject["chapters"],
     providerIds: string[],
     providerLabel: string
   ) {
+    const attemptId = `batch-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`
     const attempt: AnalysisChapterAttempt = {
-      id: `${chapter.id}-${Date.now()}`,
+      id: attemptId,
       providerIds,
       providerLabel,
       status: "running",
@@ -1309,16 +1300,21 @@ export function NovelWorkbench() {
       elapsedMs: 0,
       message: "运行中",
     }
+    const chapterIds = new Set(chapters.map((chapter) => chapter.id))
 
     setAnalysisActivity((activity) => {
-      const chapters = activity.chapters.some((item) => item.id === chapter.id)
-        ? activity.chapters
-        : [...activity.chapters, createChapterRun(chapter)]
+      const existingIds = new Set(activity.chapters.map((item) => item.id))
+      const nextChapters = [
+        ...activity.chapters,
+        ...chapters
+          .filter((chapter) => !existingIds.has(chapter.id))
+          .map((chapter) => createChapterRun(chapter)),
+      ]
 
       return {
         ...activity,
-        chapters: chapters.map((item) =>
-          item.id === chapter.id
+        chapters: nextChapters.map((item) =>
+          chapterIds.has(item.id)
             ? {
                 ...item,
                 status: "running",
@@ -1329,21 +1325,22 @@ export function NovelWorkbench() {
       }
     })
 
-    return attempt.id
+    return attemptId
   }
 
-  function finishChapterAttempt(
-    chapterId: string,
+  function finishChapterBatchAttempt(
+    chapterIds: string[],
     attemptId: string,
     status: "done" | "error",
     message: string
   ) {
     const finishedAt = Date.now()
+    const targetIds = new Set(chapterIds)
 
     setAnalysisActivity((activity) => ({
       ...activity,
       chapters: activity.chapters.map((chapter) =>
-        chapter.id === chapterId
+        targetIds.has(chapter.id)
           ? {
               ...chapter,
               status,
@@ -1364,11 +1361,13 @@ export function NovelWorkbench() {
     }))
   }
 
-  function markChapterSkipped(chapterId: string) {
+  function markChapterBatchSkipped(chapterIds: string[]) {
+    const targetIds = new Set(chapterIds)
+
     setAnalysisActivity((activity) => ({
       ...activity,
       chapters: activity.chapters.map((chapter) =>
-        chapter.id === chapterId ? { ...chapter, status: "skipped" } : chapter
+        targetIds.has(chapter.id) ? { ...chapter, status: "skipped" } : chapter
       ),
     }))
   }
@@ -1426,11 +1425,13 @@ export function NovelWorkbench() {
     }))
   }
 
-  async function analyzeChapterAndSave(
+  async function analyzeChapterBatchAndSave(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     retryDelayMs: number
   ) {
+    const batchLabel = getChapterBatchLabel(chapters)
+    const chapterIds = chapters.map((chapter) => chapter.id)
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
@@ -1438,7 +1439,7 @@ export function NovelWorkbench() {
         id: current.id,
         name: current.name,
         memory: current.memory,
-        chapter,
+        chapters,
       },
     }
     const startedAt = Date.now()
@@ -1451,8 +1452,8 @@ export function NovelWorkbench() {
       settings.providers
     )
     rememberAgentProviderAttempts(chapterAgentKeys)
-    const attemptId = startChapterAttempt(
-      chapter,
+    const attemptId = startChapterBatchAttempt(
+      chapters,
       attemptProviderIds,
       getAnalyzeAttemptProviderLabel(attemptProviderIds, settings.providers)
     )
@@ -1463,12 +1464,12 @@ export function NovelWorkbench() {
       return {
         ...activity,
         status: shouldStopAnalyzeRef.current ? "stopping" : "running",
-        currentTitle: chapter.title,
-        currentChapterIndex: chapter.index,
+        currentTitle: batchLabel,
+        currentChapterIndex: chapters[0]?.index ?? 0,
         chapterStartedAt: startedAt,
         inputTokens: activity.inputTokens + inputTokens,
         agents: nextAgents,
-        logName: `${chapter.id}.json`,
+        logName: getChapterBatchLogName(chapters),
       }
     })
     chapterAgentResultsRef.current = {}
@@ -1482,21 +1483,19 @@ export function NovelWorkbench() {
       if (!response.ok) {
         const message = await readResponseError(response)
         throw new Error(
-          cleanChapterError(
-            message || `${getChapterLabel(chapter)} 搜刮失败，本章结果未保存`,
-            chapter
+          cleanChapterBatchError(
+            message || `${batchLabel} 搜刮失败，本批次结果未保存`,
+            chapters
           )
         )
       }
       if (!response.body) {
-        throw new Error(
-          `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
-        )
+        throw new Error(`${batchLabel} 搜刮结果为空，本批次结果未保存`)
       }
 
       const data = await readAnalyzeStream(
         response,
-        chapter,
+        chapters,
         undefined,
         recordedAgentStats,
         {
@@ -1505,9 +1504,7 @@ export function NovelWorkbench() {
         }
       )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
-        throw new Error(
-          `${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`
-        )
+        throw new Error(`${batchLabel} 搜刮结果异常，本批次结果未保存`)
       }
 
       const outputTokens = estimateTokens(data)
@@ -1520,17 +1517,17 @@ export function NovelWorkbench() {
           Date.now() - startedAt
         ),
         lastHighlights: collectMemoryHighlights(data.memory),
-        logName: `${chapter.id}.json`,
+        logName: getChapterBatchLogName(chapters),
       }))
       const memory = mergeMemory(current.memory, {
         ...data.memory,
         analyzedChapterIds: [
           ...(data.memory?.analyzedChapterIds ?? []),
-          chapter.id,
+          ...chapterIds,
         ],
       })
       const saved = await saveProject({ ...current, memory }, false)
-      finishChapterAttempt(chapter.id, attemptId, "done", "搜刮成功")
+      finishChapterBatchAttempt(chapterIds, attemptId, "done", "搜刮成功")
 
       return saved
     } catch (error) {
@@ -1542,8 +1539,8 @@ export function NovelWorkbench() {
           error instanceof Error ? error.message : "搜刮失败"
         )
       }
-      finishChapterAttempt(
-        chapter.id,
+      finishChapterBatchAttempt(
+        chapterIds,
         attemptId,
         "error",
         error instanceof Error ? error.message : "搜刮失败"
@@ -1552,9 +1549,9 @@ export function NovelWorkbench() {
     }
   }
 
-  async function retryFailedAgentsForChapter(
+  async function retryFailedAgentsForChapterBatch(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     retryDelayMs: number
   ) {
     let latestData: AiResponse | null = null
@@ -1599,7 +1596,7 @@ export function NovelWorkbench() {
         try {
           latestData = await retryChapterAgent(
             current,
-            chapter,
+            chapters,
             ready.agentId,
             ready.providerId
           )
@@ -1608,7 +1605,7 @@ export function NovelWorkbench() {
         }
 
         if (isChapterAgentComplete()) {
-          return saveRetriedChapter(current, chapter, latestData)
+          return saveRetriedChapterBatch(current, chapters, latestData)
         }
       }
     }
@@ -1618,7 +1615,7 @@ export function NovelWorkbench() {
 
   async function retrySingleAgentWithProviders(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     agentId: ChapterAgentKey,
     retryDelayMs: number
   ) {
@@ -1640,7 +1637,7 @@ export function NovelWorkbench() {
       try {
         latestData = await retryChapterAgent(
           current,
-          chapter,
+          chapters,
           agentId,
           providerId
         )
@@ -1779,10 +1776,11 @@ export function NovelWorkbench() {
 
   async function retryChapterAgent(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     agentId: ChapterAgentKey,
     providerId: string
   ) {
+    const chapterIds = chapters.map((chapter) => chapter.id)
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
@@ -1793,13 +1791,13 @@ export function NovelWorkbench() {
         id: current.id,
         name: current.name,
         memory: current.memory,
-        chapter,
+        chapters,
       },
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
-    const attemptId = startChapterAttempt(
-      chapter,
+    const attemptId = startChapterBatchAttempt(
+      chapters,
       [providerId],
       getAnalyzeAttemptProviderLabel([providerId], settings.providers)
     )
@@ -1836,7 +1834,7 @@ export function NovelWorkbench() {
 
       const data = await readAnalyzeStream(
         response,
-        chapter,
+        chapters,
         providerId,
         recordedAgentStats
       )
@@ -1855,7 +1853,7 @@ export function NovelWorkbench() {
         ),
         lastHighlights: collectMemoryHighlights(data.memory),
       }))
-      finishChapterAttempt(chapter.id, attemptId, "done", "Agent 重试完成")
+      finishChapterBatchAttempt(chapterIds, attemptId, "done", "Agent 重试完成")
 
       return data
     } catch (error) {
@@ -1889,7 +1887,7 @@ export function NovelWorkbench() {
         ...activity,
         agents: nextAgents,
       }))
-      finishChapterAttempt(chapter.id, attemptId, "error", message)
+      finishChapterBatchAttempt(chapterIds, attemptId, "error", message)
       throw error
     }
   }
@@ -1900,9 +1898,9 @@ export function NovelWorkbench() {
     )
   }
 
-  async function saveRetriedChapter(
+  async function saveRetriedChapterBatch(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     data: AiResponse | null
   ) {
     if (!data?.memory) {
@@ -1913,7 +1911,7 @@ export function NovelWorkbench() {
       ...data.memory,
       analyzedChapterIds: [
         ...(data.memory.analyzedChapterIds ?? []),
-        chapter.id,
+        ...chapters.map((chapter) => chapter.id),
       ],
     })
     const saved = await saveProject({ ...current, memory }, false)
@@ -1927,7 +1925,7 @@ export function NovelWorkbench() {
 
   async function buildChapterDataFromAgentResults(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number]
+    chapters: NovelProject["chapters"]
   ) {
     const response = await fetch("/api/ai", {
       method: "POST",
@@ -1940,7 +1938,7 @@ export function NovelWorkbench() {
           id: current.id,
           name: current.name,
           memory: current.memory,
-          chapter,
+          chapters,
         },
       }),
     })
@@ -1954,7 +1952,7 @@ export function NovelWorkbench() {
 
   async function readAnalyzeStream(
     response: Response,
-    chapter: NovelProject["chapters"][number],
+    chapters: NovelProject["chapters"],
     providerOverrideId?: string,
     recordedAgentStats = new Set<ChapterAgentKey>(),
     immediateRetry?: {
@@ -2172,7 +2170,7 @@ export function NovelWorkbench() {
               event.agent,
               retrySingleAgentWithProviders(
                 immediateRetry.current,
-                chapter,
+                chapters,
                 event.agent,
                 immediateRetry.retryDelayMs
               )
@@ -2185,7 +2183,7 @@ export function NovelWorkbench() {
             if (isChapterAgentComplete()) {
               return buildChapterDataFromAgentResults(
                 immediateRetry.current,
-                chapter
+                chapters
               )
             }
           }
@@ -2226,9 +2224,9 @@ export function NovelWorkbench() {
             agents: nextAgents,
           }))
           throw new Error(
-            cleanChapterError(
-              event.error || "本章搜刮失败，结果未保存",
-              chapter
+            cleanChapterBatchError(
+              event.error || "本批次搜刮失败，结果未保存",
+              chapters
             )
           )
         }
@@ -2243,7 +2241,7 @@ export function NovelWorkbench() {
 
     if (!finalData) {
       throw new Error(
-        `${getChapterLabel(chapter)} 搜刮结果为空，本章结果未保存`
+        `${getChapterBatchLabel(chapters)} 搜刮结果为空，本批次结果未保存`
       )
     }
 
@@ -2288,10 +2286,18 @@ export function NovelWorkbench() {
       return
     }
 
-    const chapter = project.chapters.find(
+    const runChapterIds = new Set(
+      analysisActivity.chapters.map((chapter) => chapter.id)
+    )
+    const chapters = project.chapters.filter((chapter) =>
+      runChapterIds.has(chapter.id)
+    )
+    const fallbackChapter = project.chapters.find(
       (item) => item.index === analysisActivity.currentChapterIndex
     )
-    if (!chapter) {
+    const retryChapters =
+      chapters.length > 0 ? chapters : fallbackChapter ? [fallbackChapter] : []
+    if (retryChapters.length === 0) {
       toast.error("没有可重试的章节")
       return
     }
@@ -2306,7 +2312,7 @@ export function NovelWorkbench() {
         id: project.id,
         name: project.name,
         memory: project.memory,
-        chapter,
+        chapters: retryChapters,
       },
     }
     const startedAt = Date.now()
@@ -2354,7 +2360,7 @@ export function NovelWorkbench() {
 
       const data = await readAnalyzeStream(
         response,
-        chapter,
+        retryChapters,
         providerOverrideId,
         recordedAgentStats
       )
@@ -2367,7 +2373,7 @@ export function NovelWorkbench() {
         ...data.memory,
         analyzedChapterIds: [
           ...(data.memory?.analyzedChapterIds ?? []),
-          chapter.id,
+          ...retryChapters.map((chapter) => chapter.id),
         ],
       })
       setAnalysisActivity((activity) => {
@@ -3715,6 +3721,28 @@ function getChapterLabel(chapter: NovelProject["chapters"][number]) {
   )
 }
 
+function getChapterBatchLabel(chapters: NovelProject["chapters"]) {
+  if (chapters.length === 0) {
+    return "当前批次"
+  }
+  if (chapters.length === 1) {
+    return getChapterLabel(chapters[0])
+  }
+
+  return `第${chapters[0].index}-${chapters.at(-1)?.index ?? chapters[0].index}章`
+}
+
+function getChapterBatchLogName(chapters: NovelProject["chapters"]) {
+  if (chapters.length === 0) {
+    return "chapter-batch.json"
+  }
+  if (chapters.length === 1) {
+    return `${chapters[0].id}.json`
+  }
+
+  return `chapter-${chapters[0].id}-${chapters.at(-1)?.id ?? chapters[0].id}.json`
+}
+
 function createChapterRun(
   chapter: NovelProject["chapters"][number]
 ): AnalysisChapterRun {
@@ -3770,6 +3798,17 @@ function cleanChapterError(
   }
 
   return message.replaceAll(chapter.title, chapterLabel)
+}
+
+function cleanChapterBatchError(
+  message: string,
+  chapters: NovelProject["chapters"]
+) {
+  return chapters.reduce(
+    (current, chapter) =>
+      cleanChapterError(current, chapter, getChapterLabel(chapter)),
+    message
+  )
 }
 
 function toLines(value: string) {
@@ -5994,6 +6033,11 @@ function AgentProgressList({
                       variant={
                         agent.status === "error" ? "destructive" : "secondary"
                       }
+                      className={
+                        agent.status === "done"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : ""
+                      }
                     >
                       {getAgentStatusLabel(agent.status)} · {elapsed}
                     </Badge>
@@ -6022,7 +6066,11 @@ function AgentProgressList({
               <div
                 className={cn(
                   "h-full rounded-r-full transition-[width] duration-1000 ease-linear",
-                  agent.status === "error" ? "bg-destructive" : "bg-primary"
+                  agent.status === "error"
+                    ? "bg-destructive"
+                    : agent.status === "done"
+                      ? "bg-emerald-500"
+                      : "bg-primary"
                 )}
                 style={{ width: `${progressPercent}%` }}
               />

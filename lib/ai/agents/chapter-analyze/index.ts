@@ -105,7 +105,7 @@ const chapterAgentScenes: Record<ChapterAgentKey, SceneKey> = {
 const chapterAgentConfigs = {
   plot: {
     label: "剧情 Agent",
-    description: "抽取本章事件和大纲推进",
+    description: "抽取当前批次事件和大纲推进",
     scene: chapterAgentScenes.plot,
     schema: plotAgentResponseSchema,
     system:
@@ -247,10 +247,11 @@ export async function streamChapterAnalyze(
         }
 
         const data = buildChapterAnalyzeResponse(project, results)
+        const chapters = getProjectChapters(project)
         await appendAnalyzeLog({
           projectId: project?.id,
-          chapterId: project?.chapter?.id,
-          chapterTitle: project?.chapter?.title,
+          chapterId: chapters.map((chapter) => chapter.id).join(","),
+          chapterTitle: getChapterBatchTitle(chapters),
           request: { mode: "chapterAnalyze", project, stream: true },
           response: data,
         }).catch(() => undefined)
@@ -266,7 +267,7 @@ export async function streamChapterAnalyze(
                 error:
                   error instanceof Error
                     ? error.message
-                    : "逐章搜刮失败，本章结果未保存",
+                    : "AI 搜刮失败，本批次结果未保存",
               },
             ])
           )
@@ -288,17 +289,19 @@ export async function streamChapterAnalyze(
 export function mockChapterAnalyze(
   project?: ProjectPayload
 ): Extract<AiResponse, { mode: "chapterAnalyze" }> {
-  const chapter = project?.chapter ?? project?.chapters?.at(-1)
+  const chapters = getProjectChapters(project)
+  const chapter = chapters.at(-1)
+  const batchTitle = getChapterBatchTitle(chapters)
   const base = project?.memory
     ? normalizeReturnedMemory(project.memory)
     : fallbackMemory
   const incoming: Partial<Memory> = {
     summary: `${project?.name ?? "当前小说"} 已吸收「${
-      chapter?.title ?? "当前章节"
+      batchTitle || "当前章节"
     }」的核心信息。`,
     outline: [
       createReturnedMemoryItem(
-        `${chapter?.title ?? "当前章节"}：本章完成一次剧情推进，后续需要承接结果。`,
+        `${chapter?.title ?? "当前章节"}：当前批次完成一次剧情推进，后续需要承接结果。`,
         chapter?.title ?? ""
       ),
     ],
@@ -360,13 +363,13 @@ export function mockChapterAnalyze(
         chapter?.title ?? ""
       ),
     ],
-    analyzedChapterIds: chapter?.id ? [chapter.id] : [],
+    analyzedChapterIds: chapters.map((item) => item.id),
   }
 
   return {
     mode: "chapterAnalyze",
     memory: mergeMemory(base, incoming),
-    note: "已使用本地逐章分析",
+    note: "已使用本地批次分析",
   }
 }
 
@@ -452,7 +455,7 @@ function buildChapterAnalyzeResponse(
   project: ProjectPayload | undefined,
   results: ChapterAgentResult[]
 ) {
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
   const base = project?.memory
     ? normalizeReturnedMemory(project.memory)
     : fallbackMemory
@@ -486,7 +489,7 @@ function buildChapterAnalyzeResponse(
     goldenFinger: setting?.data.goldenFinger ?? [],
     worldbuilding: setting?.data.worldbuilding ?? [],
     constraints: setting?.data.constraints ?? [],
-    analyzedChapterIds: chapter?.id ? [chapter.id] : [],
+    analyzedChapterIds: chapters.map((chapter) => chapter.id),
   })
 
   return {
@@ -507,17 +510,41 @@ function buildChapterAnalyzeResponse(
   }
 }
 
+function getProjectChapters(project: ProjectPayload | undefined) {
+  if (project?.chapters?.length) {
+    return project.chapters
+  }
+  if (project?.chapter) {
+    return [project.chapter]
+  }
+
+  return []
+}
+
+function getChapterBatchTitle(chapters: ReturnType<typeof getProjectChapters>) {
+  if (chapters.length === 0) {
+    return ""
+  }
+  if (chapters.length === 1) {
+    return chapters[0]?.title ?? ""
+  }
+
+  const first = chapters[0]
+  const last = chapters.at(-1)
+  return `第${first?.index ?? "?"}-${last?.index ?? "?"}章`
+}
+
 function plotAgentPrompt(
   project: ProjectPayload | undefined,
   prompts: Record<SceneKey, string>
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
     prompts.plotAnalyze,
-    "任务：只分析当前章节的剧情推进和大纲变化，输出本章增量，不要重写完整项目记忆。",
+    "任务：把当前批次章节作为一个整体，分析剧情推进和大纲变化，输出本批次合并后的增量，不要重写完整项目记忆。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量剧情记忆：",
     JSON.stringify(
@@ -528,11 +555,11 @@ function plotAgentPrompt(
       null,
       2
     ),
-    "当前章节：",
-    JSON.stringify(chapter ?? null, null, 2),
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
     "请只输出以下 JSON：",
     "{",
-    '  "summary": "本章后项目全局状态，120字内",',
+    '  "summary": "本批次后项目全局状态，120字内",',
     '  "outline": [{ "text": "长期有效的大纲节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
     '  "note": "简短状态"',
     "}",
@@ -544,12 +571,12 @@ function timelineAgentPrompt(
   prompts: Record<SceneKey, string>
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
     prompts.timelineAnalyze,
-    "任务：只分析当前章节的时间线节点、事件顺序、阶段变化和因果承接，输出本章增量。",
+    "任务：把当前批次章节作为一个整体，分析时间线节点、事件顺序、阶段变化和因果承接，输出本批次合并后的增量。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量时间线记忆：",
     JSON.stringify(
@@ -559,8 +586,8 @@ function timelineAgentPrompt(
       null,
       2
     ),
-    "当前章节：",
-    JSON.stringify(chapter ?? null, null, 2),
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
@@ -574,12 +601,12 @@ function characterAgentPrompt(
   prompts: Record<SceneKey, string>
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
     prompts.characterAnalyze,
-    "任务：只分析当前章节的角色信息，输出本章出现或状态变化的角色增量。",
+    "任务：把当前批次章节作为一个整体，分析角色信息，输出本批次出现或状态变化的角色合并增量。",
     "优先复用已有角色 id/name/aliases；不确定同一人时在 notes 中说明，不要硬合并。",
     "已有角色索引：",
     JSON.stringify(
@@ -598,8 +625,8 @@ function characterAgentPrompt(
       null,
       2
     ),
-    "当前章节：",
-    JSON.stringify(chapter ?? null, null, 2),
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "characters": [{',
@@ -628,12 +655,12 @@ function settingAgentPrompt(
   prompts: Record<SceneKey, string>
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
     prompts.settingAnalyze,
-    "任务：只分析当前章节的伏笔、金手指、世界观和续写约束，输出本章增量。",
+    "任务：把当前批次章节作为一个整体，分析伏笔、金手指、世界观和续写约束，输出本批次合并后的增量。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量设定记忆：",
     JSON.stringify(
@@ -646,8 +673,8 @@ function settingAgentPrompt(
       null,
       2
     ),
-    "当前章节：",
-    JSON.stringify(chapter ?? null, null, 2),
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "进行中", "importance": 4 }],',
@@ -664,12 +691,12 @@ function styleAgentPrompt(
   prompts: Record<SceneKey, string>
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapter = project?.chapter
+  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
     prompts.styleAnalyze,
-    "任务：只分析当前章节体现出来的文本风格，输出本章增量。",
+    "任务：把当前批次章节作为一个整体，分析文本风格，输出本批次合并后的风格增量。",
     "文本风格只能描述当前项目文本特征，不要提任何现实作者。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "已有轻量风格记忆：",
@@ -680,8 +707,8 @@ function styleAgentPrompt(
       null,
       2
     ),
-    "当前章节：",
-    JSON.stringify(chapter ?? null, null, 2),
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 3 }],',

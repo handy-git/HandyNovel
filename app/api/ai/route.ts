@@ -82,10 +82,19 @@ export async function POST(request: Request) {
   }
 
   if (mode === "chapterAnalyze") {
+    const chapters =
+      project?.chapters && project.chapters.length > 0
+        ? project.chapters
+        : project?.chapter
+          ? [project.chapter]
+          : []
     await appendAnalyzeLog({
       projectId: project?.id,
-      chapterId: project?.chapter?.id,
-      chapterTitle: project?.chapter?.title,
+      chapterId: chapters.map((chapter) => chapter.id).join(","),
+      chapterTitle:
+        chapters.length > 1
+          ? `第${chapters[0]?.index ?? "?"}-${chapters.at(-1)?.index ?? "?"}章`
+          : chapters[0]?.title,
       request: parsed.data,
       response: data,
     }).catch(() => undefined)
