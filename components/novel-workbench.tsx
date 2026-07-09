@@ -1140,10 +1140,7 @@ export function NovelWorkbench() {
         : sourceChapters.filter(
             (chapter) => !project.memory.analyzedChapterIds.includes(chapter.id)
           )
-    const pending =
-      selectedIds.size > 0
-        ? pendingCandidates
-        : pendingCandidates.slice(0, autoBatchCount)
+    const pending = pendingCandidates
     if (pending.length === 0) {
       toast("没有待搜刮章节")
       return
@@ -1175,32 +1172,42 @@ export function NovelWorkbench() {
     let current = project
     let hasSkippedChapter = false
     let successfulAnalyzeSinceCompact = 0
+    let completedChapters = 0
+    const batches =
+      selectedIds.size > 0
+        ? [pending]
+        : createChapterBatches(pending, autoBatchCount)
 
     try {
-      const nextProject = await analyzeChapterBatchWithRetry(
-        current,
-        pending,
-        pending.length,
-        retryDelayMs
-      )
-      if (nextProject) {
-        current = nextProject
-        successfulAnalyzeSinceCompact += pending.length
-        setAnalysisProgress({ done: pending.length, total: pending.length })
-        if (successfulAnalyzeSinceCompact >= compactInterval) {
-          current = await compactMemoryAndSave(current, "auto")
-          successfulAnalyzeSinceCompact = 0
+      for (const batch of batches) {
+        const nextProject = await analyzeChapterBatchWithRetry(
+          current,
+          batch,
+          completedChapters,
+          pending.length,
+          retryDelayMs
+        )
+        completedChapters += batch.length
+        setAnalysisProgress({ done: completedChapters, total: pending.length })
+
+        if (nextProject) {
+          current = nextProject
+          successfulAnalyzeSinceCompact += batch.length
+          if (successfulAnalyzeSinceCompact >= compactInterval) {
+            current = await compactMemoryAndSave(current, "auto")
+            successfulAnalyzeSinceCompact -= compactInterval
+          }
+        } else if (!shouldStopAnalyzeRef.current) {
+          hasSkippedChapter = true
         }
-      } else if (!shouldStopAnalyzeRef.current) {
-        hasSkippedChapter = true
-        setAnalysisProgress({ done: pending.length, total: pending.length })
-      }
-      if (shouldStopAnalyzeRef.current) {
-        setAnalysisActivity((activity) => ({
-          ...activity,
-          status: "stopping",
-        }))
-        toast("已暂停 AI 搜刮")
+        if (shouldStopAnalyzeRef.current) {
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            status: "stopping",
+          }))
+          toast("已暂停 AI 搜刮")
+          break
+        }
       }
       if (!shouldStopAnalyzeRef.current) {
         setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
@@ -1225,6 +1232,7 @@ export function NovelWorkbench() {
   async function analyzeChapterBatchWithRetry(
     current: NovelProject,
     chapters: NovelProject["chapters"],
+    done: number,
     total: number,
     retryDelayMs: number
   ) {
@@ -1237,7 +1245,7 @@ export function NovelWorkbench() {
     agentRetryNowRef.current = {}
     agentProviderAttemptsRef.current = {}
     setAnalysisError(null)
-    setAnalysisProgress({ done: 0, total })
+    setAnalysisProgress({ done, total })
 
     try {
       return await analyzeChapterBatchAndSave(current, chapters, retryDelayMs)
@@ -3741,6 +3749,20 @@ function getChapterBatchLogName(chapters: NovelProject["chapters"]) {
   }
 
   return `chapter-${chapters[0].id}-${chapters.at(-1)?.id ?? chapters[0].id}.json`
+}
+
+function createChapterBatches(
+  chapters: NovelProject["chapters"],
+  batchSize: number
+) {
+  const size = Math.max(1, batchSize)
+  const batches: NovelProject["chapters"][] = []
+
+  for (let index = 0; index < chapters.length; index += size) {
+    batches.push(chapters.slice(index, index + size))
+  }
+
+  return batches
 }
 
 function createChapterRun(
