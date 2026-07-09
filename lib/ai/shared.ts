@@ -1,4 +1,9 @@
 import OpenAI from "openai"
+import type {
+  ChatCompletion,
+  ChatCompletionChunk,
+  ChatCompletionCreateParamsNonStreaming,
+} from "openai/resources/chat/completions"
 import { z } from "zod"
 
 import {
@@ -122,6 +127,16 @@ export const fallbackMemory: Memory = {
 
 export const defaultThinking = { thinking: { type: "disabled" } } as const
 
+export class AiResponseFormatError extends Error {
+  rawResponse: string
+
+  constructor(message: string, rawResponse: string) {
+    super(message)
+    this.name = "AiResponseFormatError"
+    this.rawResponse = rawResponse
+  }
+}
+
 export async function createClient(
   scene: SceneKey,
   selectedProvider?: AiProvider
@@ -132,10 +147,101 @@ export async function createClient(
     throw new Error("未配置当前场景的 AI 模型")
   }
 
+  return createProviderClient(provider)
+}
+
+export function createProviderClient(provider: AiProvider) {
   return new OpenAI({
     apiKey: provider.apiKey || "ollama",
     baseURL: normalizeBaseUrl(provider.baseUrl),
   })
+}
+
+export async function createChatCompletionText(
+  client: OpenAI,
+  body: ChatCompletionCreateParamsNonStreaming,
+  scene: string
+) {
+  const completion = await client.chat.completions.create({
+    ...body,
+    stream: false,
+  })
+
+  return getChatCompletionText(completion, scene)
+}
+
+export async function createChatCompletionTextWithRaw(
+  client: OpenAI,
+  body: ChatCompletionCreateParamsNonStreaming,
+  scene: string
+) {
+  const { data, response } = await client.chat.completions
+    .create({
+      ...body,
+      stream: false,
+    })
+    .withResponse()
+  const rawResponse = (await readResponseText(response)) || stringifyRaw(data)
+
+  try {
+    return {
+      content: getChatCompletionText(data, scene),
+      rawResponse,
+    }
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new AiResponseFormatError(error.message, rawResponse)
+    }
+    throw new AiResponseFormatError(`${scene}返回格式异常`, rawResponse)
+  }
+}
+
+export function getChatCompletionText(
+  completion: ChatCompletion,
+  scene: string
+) {
+  const choices = (completion as { choices?: unknown }).choices
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new Error(`${scene}返回缺少 choices，请检查模型接口兼容性`)
+  }
+
+  const first = choices[0]
+  if (!first || typeof first !== "object") {
+    throw new Error(`${scene}返回 choices 格式异常，请检查模型接口兼容性`)
+  }
+
+  const message = (first as { message?: unknown }).message
+  if (!message || typeof message !== "object") {
+    throw new Error(`${scene}返回缺少 message，请检查模型接口兼容性`)
+  }
+
+  const content = normalizeMessageContent(
+    (message as { content?: unknown }).content
+  )
+  if (!content) {
+    throw new Error(`${scene}返回为空，请稍后重试`)
+  }
+
+  return content
+}
+
+export function getChatCompletionDelta(chunk: ChatCompletionChunk) {
+  const choices = (chunk as { choices?: unknown }).choices
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return ""
+  }
+
+  const first = choices[0]
+  if (!first || typeof first !== "object") {
+    return ""
+  }
+
+  const delta = (first as { delta?: unknown }).delta
+  if (!delta || typeof delta !== "object") {
+    return ""
+  }
+
+  return normalizeMessageContent((delta as { content?: unknown }).content)
 }
 
 export async function getProviderById(providerId: string) {
@@ -345,6 +451,44 @@ function createId(value: string) {
       .replace(/[^\u4e00-\u9fa5a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "") || `角色${Date.now()}`
   )
+}
+
+function normalizeMessageContent(content: unknown) {
+  if (typeof content === "string") {
+    return content.trim()
+  }
+
+  if (!Array.isArray(content)) {
+    return ""
+  }
+
+  return content
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return ""
+      }
+
+      const text = (item as { text?: unknown }).text
+      return typeof text === "string" ? text : ""
+    })
+    .join("")
+    .trim()
+}
+
+async function readResponseText(response: Response) {
+  try {
+    return await response.clone().text()
+  } catch {
+    return ""
+  }
+}
+
+function stringifyRaw(value: unknown) {
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
 }
 
 function normalizeBaseUrl(baseUrl?: string) {

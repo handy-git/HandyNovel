@@ -6,6 +6,7 @@ import { appendAnalyzeLog } from "@/lib/workspace"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 import {
   characterSchema,
+  createChatCompletionText,
   createClient,
   createReturnedMemoryItem,
   defaultThinking,
@@ -386,26 +387,25 @@ async function callChapterAgent(
   }
 
   const client = await createClient(config.scene, provider)
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model: provider.model,
-    temperature: 0.2,
-    messages: [
-      {
-        role: "system",
-        content: config.system,
-      },
-      {
-        role: "user",
-        content: config.prompt(project, prompts),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error(`${config.label} 返回为空，请稍后重试`)
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model: provider.model,
+      temperature: 0.2,
+      messages: [
+        {
+          role: "system",
+          content: config.system,
+        },
+        {
+          role: "user",
+          content: config.prompt(project, prompts),
+        },
+      ],
+    },
+    config.label
+  )
 
   return {
     agent,

@@ -6,10 +6,12 @@ import { getWorkspaceSettings } from "@/lib/workspace-settings"
 import type { Draft } from "@/lib/novel"
 import {
   continueResponseSchema,
+  createChatCompletionText,
   createClient,
   defaultThinking,
   fallbackMemory,
   formatPromptMemoryItems,
+  getChatCompletionDelta,
   getFocusedCharacters,
   getFocusCharacterPrompt,
   isProviderReady,
@@ -151,7 +153,7 @@ export async function streamContinuation(project: ProjectPayload | undefined) {
         })
 
         for await (const chunk of completion) {
-          const delta = chunk.choices[0]?.delta?.content ?? ""
+          const delta = getChatCompletionDelta(chunk)
           if (!delta) {
             continue
           }
@@ -218,27 +220,26 @@ async function planContinuation(
   prompt: string,
   context: ContinuationContext
 ) {
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model,
-    temperature: 0.35,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说章节规划助手，只规划下一章关键节拍，不写正文。不要声称模仿任何现实作者。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: planContinuationPrompt(project, prompt, context),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error("章节规划返回为空，请稍后重试")
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model,
+      temperature: 0.35,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说章节规划助手，只规划下一章关键节拍，不写正文。不要声称模仿任何现实作者。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: planContinuationPrompt(project, prompt, context),
+        },
+      ],
+    },
+    "章节规划"
+  )
 
   return chapterPlanSchema.parse(parseAiJson(content, "章节规划"))
 }
@@ -251,27 +252,26 @@ async function draftContinuation(
   context: ContinuationContext,
   plan: ChapterPlan
 ) {
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model,
-    temperature: 0.75,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说续写助手，只延续当前项目文本特征和已沉淀设定。不要声称模仿任何现实作者。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: draftContinuationPrompt(project, prompt, context, plan),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error("正文续写返回为空，请稍后重试")
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model,
+      temperature: 0.75,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说续写助手，只延续当前项目文本特征和已沉淀设定。不要声称模仿任何现实作者。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: draftContinuationPrompt(project, prompt, context, plan),
+        },
+      ],
+    },
+    "续写"
+  )
 
   return continueResponseSchema.parse(parseAiJson(content, "续写")).draft
 }
@@ -285,33 +285,32 @@ async function reviewContinuation(
   plan: ChapterPlan,
   draft: Draft
 ) {
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model,
-    temperature: 0.2,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说续写质检助手，只检查下一章是否承接上下文和章节计划。不要润色正文。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: reviewContinuationPrompt(
-          project,
-          prompt,
-          context,
-          plan,
-          draft
-        ),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error("续写自检返回为空，请稍后重试")
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model,
+      temperature: 0.2,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说续写质检助手，只检查下一章是否承接上下文和章节计划。不要润色正文。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: reviewContinuationPrompt(
+            project,
+            prompt,
+            context,
+            plan,
+            draft
+          ),
+        },
+      ],
+    },
+    "续写自检"
+  )
 
   return draftReviewSchema.parse(parseAiJson(content, "续写自检"))
 }
@@ -326,34 +325,33 @@ async function reviseContinuation(
   draft: Draft,
   review: DraftReview
 ) {
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model,
-    temperature: 0.55,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说修订助手，只根据质检意见修订下一章。不要声称模仿任何现实作者。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: reviseContinuationPrompt(
-          project,
-          prompt,
-          context,
-          plan,
-          draft,
-          review
-        ),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error("续写修订返回为空，请稍后重试")
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model,
+      temperature: 0.55,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说修订助手，只根据质检意见修订下一章。不要声称模仿任何现实作者。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: reviseContinuationPrompt(
+            project,
+            prompt,
+            context,
+            plan,
+            draft,
+            review
+          ),
+        },
+      ],
+    },
+    "续写修订"
+  )
 
   return continueResponseSchema.parse(parseAiJson(content, "续写修订")).draft
 }

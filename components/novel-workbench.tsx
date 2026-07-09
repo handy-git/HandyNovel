@@ -162,7 +162,8 @@ type MainTab =
   | "worldbuilding"
   | "constraints"
   | "settings"
-type SettingsTab = "models" | "scenes" | "prompts" | "analyze" | "writing" | "webdav"
+type SettingsTab =
+  "models" | "scenes" | "prompts" | "analyze" | "writing" | "webdav"
 type PanelLayout = {
   chapters: number
   editor: number
@@ -2463,39 +2464,46 @@ export function NovelWorkbench() {
                 </Button>
               </div>
             )}
-            <Tabs
-              value={mainTab}
-              onValueChange={(value) => setMainTab(value as MainTab)}
-            >
-              <TabsList>
-                {visibleMainNavItems.map((item) => (
-                  <TabsTrigger key={item.value} value={item.value}>
-                    {item.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title={isMainNavExpanded ? "收起导航" : "展开导航"}
-              aria-label={isMainNavExpanded ? "收起导航" : "展开导航"}
-              onClick={toggleMainNav}
-            >
-              {isMainNavExpanded ? (
-                <ChevronDownIcon data-icon="inline-start" />
-              ) : (
-                <ChevronRightIcon data-icon="inline-start" />
-              )}
-            </Button>
-            <Button variant="outline" onClick={() => setMainTab("settings")}>
-              <SettingsIcon data-icon="inline-start" />
-              设置
-            </Button>
-            <Button variant="outline" onClick={exportTxt}>
-              <DownloadIcon data-icon="inline-start" />
-              导出
-            </Button>
+            {mainTab === "settings" ? null : (
+              <>
+                <Tabs
+                  value={mainTab}
+                  onValueChange={(value) => setMainTab(value as MainTab)}
+                >
+                  <TabsList>
+                    {visibleMainNavItems.map((item) => (
+                      <TabsTrigger key={item.value} value={item.value}>
+                        {item.label}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  title={isMainNavExpanded ? "收起导航" : "展开导航"}
+                  aria-label={isMainNavExpanded ? "收起导航" : "展开导航"}
+                  onClick={toggleMainNav}
+                >
+                  {isMainNavExpanded ? (
+                    <ChevronDownIcon data-icon="inline-start" />
+                  ) : (
+                    <ChevronRightIcon data-icon="inline-start" />
+                  )}
+                </Button>
+                <Button variant="outline" onClick={exportTxt}>
+                  <DownloadIcon data-icon="inline-start" />
+                  导出
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => setMainTab("settings")}
+                >
+                  <SettingsIcon data-icon="inline-start" />
+                  设置
+                </Button>
+              </>
+            )}
             <Button variant="outline" onClick={handleBack}>
               <ArrowLeftIcon data-icon="inline-start" />
               返回
@@ -4602,7 +4610,7 @@ function ChapterAnalyzeSelect({
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="min-w-0 whitespace-nowrap text-sm">
+        <span className="min-w-0 text-sm whitespace-nowrap">
           {selectedChapters[0]
             ? `第 ${selectedChapters[0].index} 章`
             : "选章节"}
@@ -5111,21 +5119,14 @@ function AgentProgressList({
             ? formatDuration(agent.elapsedMs)
             : "--"
         const chapterAgentId =
-          running && isChapterAgentKey(agent.id)
-            ? agent.id
-            : undefined
-        const workingProvider =
-          chapterAgentId
-            ? providers.find(
-                (provider) =>
-                  provider.id ===
-                  getAgentProviderId(
-                    chapterAgentId,
-                    sceneProviderIds,
-                    providers
-                  )
-              )
-            : undefined
+          running && isChapterAgentKey(agent.id) ? agent.id : undefined
+        const workingProvider = chapterAgentId
+          ? providers.find(
+              (provider) =>
+                provider.id ===
+                getAgentProviderId(chapterAgentId, sceneProviderIds, providers)
+            )
+          : undefined
         const workingModelName =
           workingProvider?.model ||
           (workingProvider ? getProviderName(workingProvider) : "")
@@ -5239,10 +5240,10 @@ function AgentProgressList({
                 {syncWaiting
                   ? "等待中"
                   : syncState?.lastSyncStatus === "syncing"
-                  ? "同步中"
-                  : syncState?.lastSyncStatus === "success"
-                    ? "已同步"
-                    : "失败"}
+                    ? "同步中"
+                    : syncState?.lastSyncStatus === "success"
+                      ? "已同步"
+                      : "失败"}
               </Badge>
             </div>
           </div>
@@ -6210,28 +6211,6 @@ function SettingsPanel({
     })
   }
 
-  function addOllamaProvider() {
-    const id = "Ollama本地"
-    const nextId = settings.providers.some((item) => item.id === id)
-      ? `Ollama本地${Date.now()}`
-      : id
-    setEditingProviderId(nextId)
-    onChange({
-      ...settings,
-      providers: [
-        ...settings.providers,
-        {
-          id: nextId,
-          name: "Ollama 本地",
-          apiKey: "",
-          baseUrl: "http://127.0.0.1:11434/v1",
-          model: "qwen2.5:7b",
-          enabled: true,
-        },
-      ],
-    })
-  }
-
   function removeProvider(id: string) {
     if (settings.providers.length <= 1) {
       toast.warning("至少保留一个模型")
@@ -6270,20 +6249,45 @@ function SettingsPanel({
       const data = (await response.json().catch(() => null)) as {
         success?: boolean
         message?: string
+        rawResponse?: string
       } | null
 
       if (response.ok && data?.success) {
         toast.success(data.message || "模型可用")
       } else {
-        updateProvider(provider.id, { enabled: false })
-        toast.error(`${data?.message || "模型测试失败"}，已关闭该模型`)
+        if (data?.rawResponse) {
+          console.error("[HandyNovel] 模型测试原始响应：", data.rawResponse)
+        }
+        const message = getProviderTestErrorMessage(data)
+        if (provider.enabled) {
+          updateProvider(provider.id, { enabled: false })
+          toast.error(`${message}，已关闭该模型`)
+        } else {
+          toast.error(message)
+        }
       }
     } catch {
-      updateProvider(provider.id, { enabled: false })
-      toast.error("模型测试请求失败，已关闭该模型")
+      if (provider.enabled) {
+        updateProvider(provider.id, { enabled: false })
+        toast.error("模型测试请求失败，已关闭该模型")
+      } else {
+        toast.error("模型测试请求失败")
+      }
     } finally {
       setTestingProviderId("")
     }
+  }
+
+  function getProviderTestErrorMessage(
+    data: { message?: string; rawResponse?: string } | null
+  ) {
+    const message = data?.message || "模型测试失败"
+    if (!data?.rawResponse) {
+      return message
+    }
+
+    const preview = data.rawResponse.trim().replace(/\s+/g, " ").slice(0, 180)
+    return `${message}，原始响应已输出到控制台：${preview}`
   }
 
   return (
@@ -6355,10 +6359,6 @@ function SettingsPanel({
                     <PlusIcon data-icon="inline-start" />
                     添加模型
                   </Button>
-                  <Button variant="outline" onClick={addOllamaProvider}>
-                    <BotIcon data-icon="inline-start" />
-                    添加 Ollama
-                  </Button>
                 </div>
               </div>
 
@@ -6419,9 +6419,6 @@ function SettingsPanel({
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-sm">编辑模型</CardTitle>
-                    <CardDescription>
-                      Ollama 可不填 API Key，本地地址会自动使用 /v1。
-                    </CardDescription>
                   </CardHeader>
                   <CardContent>
                     {provider ? (
@@ -6513,7 +6510,27 @@ function SettingsPanel({
                       ) : (
                         <RefreshCwIcon data-icon="inline-start" />
                       )}
-                      测试模型
+                      测试
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={!provider}
+                      onClick={() => {
+                        if (!provider) return
+                        onChange({
+                          ...settings,
+                          sceneProviderIds: Object.fromEntries(
+                            sceneOptions.map((scene) => [
+                              scene.key,
+                              provider.id,
+                            ])
+                          ) as Record<SceneKey, string>,
+                        })
+                        toast.success(`已将 ${provider.name} 应用到全部场景`)
+                      }}
+                    >
+                      <CheckCircle2Icon data-icon="inline-start" />
+                      应用全场景
                     </Button>
                     <Button
                       variant="destructive"
@@ -6525,24 +6542,7 @@ function SettingsPanel({
                       onClick={() => provider && removeProvider(provider.id)}
                     >
                       <Trash2Icon data-icon="inline-start" />
-                      删除模型
-                    </Button>
-                    <Button
-                      variant="outline"
-                      disabled={!provider}
-                      onClick={() => {
-                        if (!provider) return
-                        onChange({
-                          ...settings,
-                          sceneProviderIds: Object.fromEntries(
-                            sceneOptions.map((scene) => [scene.key, provider.id])
-                          ) as Record<SceneKey, string>,
-                        })
-                        toast.success(`已将 ${provider.name} 应用到全部场景`)
-                      }}
-                    >
-                      <CheckCircle2Icon data-icon="inline-start" />
-                      应用到全部场景
+                      删除
                     </Button>
                   </CardFooter>
                 </Card>

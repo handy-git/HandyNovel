@@ -1,4 +1,5 @@
 import {
+  createChatCompletionText,
   createClient,
   defaultThinking,
   fallbackMemory,
@@ -21,27 +22,26 @@ export async function callMemoryCompact(project: ProjectPayload | undefined) {
   }
 
   const client = await createClient("memoryCompact", provider)
-  const completion = await client.chat.completions.create({
-    ...defaultThinking,
-    model: provider.model,
-    temperature: 0.2,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说项目记忆整理器，只梳理当前项目内部记忆。不要声称模仿任何现实作者。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: memoryCompactPrompt(project, settings.prompts.memoryCompact),
-      },
-    ],
-  })
-  const content = completion.choices[0]?.message?.content
-
-  if (!content) {
-    throw new Error("记忆梳理返回为空，请稍后重试")
-  }
+  const content = await createChatCompletionText(
+    client,
+    {
+      ...defaultThinking,
+      model: provider.model,
+      temperature: 0.2,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说项目记忆整理器，只梳理当前项目内部记忆。不要声称模仿任何现实作者。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: memoryCompactPrompt(project, settings.prompts.memoryCompact),
+        },
+      ],
+    },
+    "记忆梳理"
+  )
 
   const data = memoryCompactResponseSchema.parse(
     parseAiJson(content, "记忆梳理")
