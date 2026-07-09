@@ -18,6 +18,8 @@ export type ModelAnalysisStat = {
   success: number
   failed: number
   totalMs: number
+  inputTokens: number
+  outputTokens: number
   lastRunAt: number
   failures: ModelAnalysisFailure[]
 }
@@ -54,6 +56,8 @@ export async function recordModelStats(input: {
   providers?: Pick<AiProvider, "id" | "name" | "model">[]
   status: "done" | "error"
   elapsedMs: number
+  inputTokens?: number
+  outputTokens?: number
   message: string
 }) {
   const task = modelStatsWriteQueue.then(() => recordModelStatsNow(input))
@@ -78,6 +82,8 @@ async function recordModelStatsNow(input: {
   providers?: Pick<AiProvider, "id" | "name" | "model">[]
   status: "done" | "error"
   elapsedMs: number
+  inputTokens?: number
+  outputTokens?: number
   message: string
 }) {
   const settings = await getAppSettings()
@@ -122,6 +128,8 @@ async function recordModelStatsNow(input: {
       success: stat.success + (input.status === "done" ? 1 : 0),
       failed: stat.failed + (input.status === "error" ? 1 : 0),
       totalMs: stat.totalMs + Math.max(0, input.elapsedMs),
+      inputTokens: stat.inputTokens + Math.max(0, input.inputTokens ?? 0),
+      outputTokens: stat.outputTokens + Math.max(0, input.outputTokens ?? 0),
       lastRunAt: now,
       failures,
     }
@@ -167,6 +175,8 @@ function normalizeModelStats(
           success: Math.max(0, stat.success ?? 0),
           failed: Math.max(0, stat.failed ?? 0),
           totalMs: Math.max(0, stat.totalMs ?? 0),
+          inputTokens: Math.max(0, stat.inputTokens ?? 0),
+          outputTokens: Math.max(0, stat.outputTokens ?? 0),
           lastRunAt: Math.max(0, stat.lastRunAt ?? 0),
           failures: (stat.failures ?? [])
             .map((failure) => ({
@@ -191,6 +201,8 @@ function createEmptyModelStat(provider: AiProvider): ModelAnalysisStat {
     success: 0,
     failed: 0,
     totalMs: 0,
+    inputTokens: 0,
+    outputTokens: 0,
     lastRunAt: 0,
     failures: [],
   }

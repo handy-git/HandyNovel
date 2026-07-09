@@ -278,6 +278,8 @@ type ModelStat = {
   failed: number
   running: number
   totalMs: number
+  inputTokens: number
+  outputTokens: number
   averageMs: number
   successRate: number
   failureRate: number
@@ -1509,7 +1511,8 @@ export function NovelWorkbench() {
         {
           current,
           retryDelayMs,
-        }
+        },
+        Math.ceil(inputTokens / chapterAgentKeys.length)
       )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error(`${batchLabel} 搜刮结果异常，本批次结果未保存`)
@@ -1544,7 +1547,8 @@ export function NovelWorkbench() {
           attemptProviderIds,
           "error",
           Date.now() - startedAt,
-          error instanceof Error ? error.message : "搜刮失败"
+          error instanceof Error ? error.message : "搜刮失败",
+          { inputTokens }
         )
       }
       finishChapterBatchAttempt(
@@ -1844,7 +1848,9 @@ export function NovelWorkbench() {
         response,
         chapters,
         providerId,
-        recordedAgentStats
+        recordedAgentStats,
+        undefined,
+        inputTokens
       )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error("Agent 重试结果异常")
@@ -1867,7 +1873,13 @@ export function NovelWorkbench() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Agent 重试失败"
       if (!recordedAgentStats.has(agentId)) {
-        recordModelStats([providerId], "error", Date.now() - startedAt, message)
+        recordModelStats(
+          [providerId],
+          "error",
+          Date.now() - startedAt,
+          message,
+          { inputTokens }
+        )
       }
       const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
         id: agentId,
@@ -1966,7 +1978,8 @@ export function NovelWorkbench() {
     immediateRetry?: {
       current: NovelProject
       retryDelayMs: number
-    }
+    },
+    statsInputTokens = 0
   ) {
     const reader = response.body!.getReader()
     const decoder = new TextDecoder()
@@ -2081,6 +2094,7 @@ export function NovelWorkbench() {
           })
           analysisAgentsRef.current = nextAgents
           if (event.agent && isChapterAgentKey(event.agent)) {
+            const agentOutputTokens = estimateTokens(event.result)
             recordModelStats(
               [
                 getAgentProviderId(
@@ -2092,7 +2106,11 @@ export function NovelWorkbench() {
               ],
               "done",
               event.elapsedMs ?? 0,
-              `${event.label ?? "Agent"} 完成`
+              `${event.label ?? "Agent"} 完成`,
+              {
+                inputTokens: statsInputTokens,
+                outputTokens: agentOutputTokens,
+              }
             )
             recordedAgentStats.add(event.agent)
           }
@@ -2159,7 +2177,8 @@ export function NovelWorkbench() {
               ],
               "error",
               0,
-              event.error ?? "执行失败"
+              event.error ?? "执行失败",
+              { inputTokens: statsInputTokens }
             )
             recordedAgentStats.add(event.agent)
           }
@@ -2210,7 +2229,8 @@ export function NovelWorkbench() {
               ],
               "error",
               agent.startedAt ? Date.now() - agent.startedAt : 0,
-              event.error ?? "执行失败"
+              event.error ?? "执行失败",
+              { inputTokens: statsInputTokens }
             )
             recordedAgentStats.add(agent.id as ChapterAgentKey)
           }
@@ -2370,7 +2390,9 @@ export function NovelWorkbench() {
         response,
         retryChapters,
         providerOverrideId,
-        recordedAgentStats
+        recordedAgentStats,
+        undefined,
+        inputTokens
       )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error("Agent 重试结果异常")
@@ -2453,7 +2475,8 @@ export function NovelWorkbench() {
           retryProviderIds,
           "error",
           Date.now() - startedAt,
-          error instanceof Error ? error.message : "Agent 重试失败"
+          error instanceof Error ? error.message : "Agent 重试失败",
+          { inputTokens }
         )
       }
       toast.error(error instanceof Error ? error.message : "Agent 重试失败")
@@ -2567,7 +2590,8 @@ export function NovelWorkbench() {
             [provider.id],
             "done",
             Date.now() - startedAt,
-            compactSummary
+            compactSummary,
+            { inputTokens, outputTokens }
           )
           toast.success(
             source === "auto"
@@ -2581,7 +2605,8 @@ export function NovelWorkbench() {
             [provider.id],
             "error",
             Date.now() - startedAt,
-            lastMessage
+            lastMessage,
+            { inputTokens }
           )
 
           const nextProvider = providers[index + 1]
@@ -2954,7 +2979,8 @@ export function NovelWorkbench() {
     providerIds: string[],
     status: "done" | "error",
     elapsedMs: number,
-    message: string
+    message: string,
+    tokens?: { inputTokens?: number; outputTokens?: number }
   ) {
     const activeProviderIds = providerIds.filter((providerId) =>
       settings.providers.some((provider) => provider.id === providerId)
@@ -2975,6 +3001,8 @@ export function NovelWorkbench() {
         })),
         status,
         elapsedMs,
+        inputTokens: tokens?.inputTokens ?? 0,
+        outputTokens: tokens?.outputTokens ?? 0,
         message,
       }),
     })
@@ -3331,7 +3359,6 @@ export function NovelWorkbench() {
           isSaving={isSavingSettings}
           onTabChange={setSettingsTab}
           onChange={updateSettings}
-          onRecordModelStats={recordModelStats}
           onPruneModelStats={pruneModelStats}
           onWebDAVSyncChange={updateWebDAVSyncState}
           onSave={() => void saveSettings()}
@@ -6183,17 +6210,18 @@ function AgentRetryControl({
       ) : allTried ? (
         <span className="whitespace-nowrap">模型已全部尝试</span>
       ) : (
-        <span className="whitespace-nowrap">等待本轮完成后重试</span>
+        <span className="whitespace-nowrap">准备重试</span>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={!agent.retryNextAt}
-        onClick={() => onRetryAgent(agentId, retryProviderId)}
-      >
-        <BotIcon data-icon="inline-start" />
-        立即重试
-      </Button>
+      {agent.retryNextAt ? (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onRetryAgent(agentId, retryProviderId)}
+        >
+          <BotIcon data-icon="inline-start" />
+          立即重试
+        </Button>
+      ) : null}
     </span>
   )
 }
@@ -6349,6 +6377,8 @@ function getModelStats(
         failed: stat?.failed ?? 0,
         running: 0,
         totalMs: stat?.totalMs ?? 0,
+        inputTokens: stat?.inputTokens ?? 0,
+        outputTokens: stat?.outputTokens ?? 0,
         averageMs: stat?.total ? Math.round(stat.totalMs / stat.total) : 0,
         successRate: completed
           ? Math.round(((stat?.success ?? 0) / completed) * 100)
@@ -6537,6 +6567,14 @@ function AnalysisPanel({
   const total = stats.reduce((sum, item) => sum + item.total, 0)
   const success = stats.reduce((sum, item) => sum + item.success, 0)
   const failed = stats.reduce((sum, item) => sum + item.failed, 0)
+  const totalInputTokens = stats.reduce(
+    (sum, item) => sum + item.inputTokens,
+    0
+  )
+  const totalOutputTokens = stats.reduce(
+    (sum, item) => sum + item.outputTokens,
+    0
+  )
   const averageMs = total
     ? Math.round(stats.reduce((sum, item) => sum + item.totalMs, 0) / total)
     : 0
@@ -6555,10 +6593,18 @@ function AnalysisPanel({
         </Badge>
       </div>
 
-      <div className="grid gap-2 md:grid-cols-4">
+      <div className="grid gap-2 md:grid-cols-6">
         <MetricItem label="总调用" value={String(total)} />
         <MetricItem label="成功" value={String(success)} />
         <MetricItem label="失败" value={String(failed)} />
+        <MetricItem
+          label="总输入 token"
+          value={totalInputTokens.toLocaleString()}
+        />
+        <MetricItem
+          label="总输出 token"
+          value={totalOutputTokens.toLocaleString()}
+        />
         <MetricItem
           label="平均耗时"
           value={averageMs ? formatDuration(averageMs) : "--"}
@@ -6756,12 +6802,14 @@ function ModelStatRow({ model }: { model: ModelStat }) {
           style={{ width: `${Math.max(3, model.successRate)}%` }}
         />
       </div>
-      <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+      <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground md:grid-cols-3">
         <span>
           平均 {model.averageMs ? formatDuration(model.averageMs) : "--"}
         </span>
         <span>运行 {model.running}</span>
         <span>失败率 {formatPercent(model.failureRate)}</span>
+        <span>输入 {model.inputTokens.toLocaleString()}</span>
+        <span>输出 {model.outputTokens.toLocaleString()}</span>
       </div>
     </div>
   )
@@ -7421,7 +7469,6 @@ function SettingsPanel({
   isSaving,
   onTabChange,
   onChange,
-  onRecordModelStats,
   onPruneModelStats,
   onWebDAVSyncChange,
   onSave,
@@ -7431,12 +7478,6 @@ function SettingsPanel({
   isSaving: boolean
   onTabChange: (tab: SettingsTab) => void
   onChange: (settings: AppSettings) => void
-  onRecordModelStats: (
-    providerIds: string[],
-    status: "done" | "error",
-    elapsedMs: number,
-    message: string
-  ) => void
   onPruneModelStats: (providerIds: string[]) => void
   onWebDAVSyncChange: (syncState: WebDAVSyncState) => void
   onSave: () => void
@@ -7445,7 +7486,10 @@ function SettingsPanel({
     settings.providers[0]?.id ?? ""
   )
   const [showProviderKey, setShowProviderKey] = useState(false)
-  const [testingProviderId, setTestingProviderId] = useState("")
+  const [testingProviderIds, setTestingProviderIds] = useState<string[]>([])
+  const [providerTestLatencies, setProviderTestLatencies] = useState<
+    Record<string, number>
+  >({})
   const [draggingProviderId, setDraggingProviderId] = useState("")
   const [dragOverProviderId, setDragOverProviderId] = useState("")
   const provider =
@@ -7525,11 +7569,72 @@ function SettingsPanel({
   }
 
   async function testProvider(provider: AiProvider) {
-    if (testingProviderId) {
+    if (testingProviderIds.length > 0) {
       return
     }
 
-    setTestingProviderId(provider.id)
+    setTestingProviderIds([provider.id])
+    const result = await runProviderTest(provider)
+    if (result.success) {
+      toast.success(result.message || "模型可用")
+    } else if (result.shouldDisable) {
+      updateProvider(provider.id, { enabled: false })
+      toast.error(`${result.message}，已关闭该模型`)
+    } else {
+      toast.error(result.message)
+    }
+    setTestingProviderIds([])
+  }
+
+  async function testAllProviders() {
+    if (testingProviderIds.length > 0) {
+      return
+    }
+
+    const providers = settings.providers.map((item) => ({ ...item }))
+    if (providers.length === 0) {
+      toast.warning("没有可测试的模型")
+      return
+    }
+
+    setTestingProviderIds(providers.map((item) => item.id))
+    const failedEnabledProviderIds: string[] = []
+    let successCount = 0
+    let failedCount = 0
+
+    for (const item of providers) {
+      const result = await runProviderTest(item)
+      if (result.success) {
+        successCount += 1
+      } else {
+        failedCount += 1
+        if (result.shouldDisable) {
+          failedEnabledProviderIds.push(item.id)
+        }
+      }
+    }
+
+    if (failedEnabledProviderIds.length > 0) {
+      const failedIds = new Set(failedEnabledProviderIds)
+      onChange({
+        ...settings,
+        providers: settings.providers.map((item) =>
+          failedIds.has(item.id) ? { ...item, enabled: false } : item
+        ),
+      })
+    }
+
+    setTestingProviderIds([])
+    if (failedCount > 0) {
+      toast.error(
+        `一键测试完成：成功 ${successCount} 个，失败 ${failedCount} 个`
+      )
+    } else {
+      toast.success(`一键测试完成：${successCount} 个模型可用`)
+    }
+  }
+
+  async function runProviderTest(provider: AiProvider) {
     const startedAt = Date.now()
     try {
       const response = await fetch("/api/ai/test-provider", {
@@ -7542,48 +7647,43 @@ function SettingsPanel({
         message?: string
         rawResponse?: string
       } | null
+      const elapsedMs = Date.now() - startedAt
+      setProviderTestLatencies((current) => ({
+        ...current,
+        [provider.id]: elapsedMs,
+      }))
 
       if (response.ok && data?.success) {
-        onRecordModelStats(
-          [provider.id],
-          "done",
-          Date.now() - startedAt,
-          data.message || "模型测试成功"
-        )
-        toast.success(data.message || "模型可用")
+        return {
+          success: true,
+          elapsedMs,
+          message: data.message || "模型可用",
+          shouldDisable: false,
+        }
       } else {
         if (data?.rawResponse) {
           console.error("[HandyNovel] 模型测试原始响应：", data.rawResponse)
         }
         const message = getProviderTestErrorMessage(data)
-        if (provider.enabled) {
-          updateProvider(provider.id, { enabled: false })
-          toast.error(`${message}，已关闭该模型`)
-        } else {
-          toast.error(message)
+        return {
+          success: false,
+          elapsedMs,
+          message,
+          shouldDisable: provider.enabled,
         }
-        onRecordModelStats(
-          [provider.id],
-          "error",
-          Date.now() - startedAt,
-          message
-        )
       }
     } catch {
-      if (provider.enabled) {
-        updateProvider(provider.id, { enabled: false })
-        toast.error("模型测试请求失败，已关闭该模型")
-      } else {
-        toast.error("模型测试请求失败")
+      const elapsedMs = Date.now() - startedAt
+      setProviderTestLatencies((current) => ({
+        ...current,
+        [provider.id]: elapsedMs,
+      }))
+      return {
+        success: false,
+        elapsedMs,
+        message: "模型测试请求失败",
+        shouldDisable: provider.enabled,
       }
-      onRecordModelStats(
-        [provider.id],
-        "error",
-        Date.now() - startedAt,
-        "模型测试请求失败"
-      )
-    } finally {
-      setTestingProviderId("")
     }
   }
 
@@ -7664,6 +7764,18 @@ function SettingsPanel({
                   </p>
                 </div>
                 <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    disabled={testingProviderIds.length > 0}
+                    onClick={() => void testAllProviders()}
+                  >
+                    {testingProviderIds.length > 0 ? (
+                      <Loader2Icon data-icon="inline-start" />
+                    ) : (
+                      <RefreshCwIcon data-icon="inline-start" />
+                    )}
+                    一键测试
+                  </Button>
                   <Button variant="outline" onClick={addProvider}>
                     <PlusIcon data-icon="inline-start" />
                     添加模型
@@ -7675,6 +7787,8 @@ function SettingsPanel({
                 <div className="flex flex-col gap-3">
                   {settings.providers.map((item) => {
                     const active = item.id === provider?.id
+                    const latency = providerTestLatencies[item.id] ?? 0
+                    const testing = testingProviderIds.includes(item.id)
                     return (
                       <div
                         key={item.id}
@@ -7744,7 +7858,16 @@ function SettingsPanel({
                               </span>
                             </span>
                           </span>
-                          <span className="flex max-w-56 shrink-0 items-start gap-2">
+                          <span className="flex max-w-64 shrink-0 flex-wrap items-start justify-end gap-2">
+                            <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium whitespace-nowrap text-foreground">
+                              {testing ? (
+                                <Loader2Icon className="size-3 motion-safe:animate-spin" />
+                              ) : latency ? (
+                                `${latency} ms`
+                              ) : (
+                                "延时 --"
+                              )}
+                            </span>
                             <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium break-all whitespace-normal text-foreground">
                               {item.model}
                             </span>
@@ -7854,10 +7977,10 @@ function SettingsPanel({
                   <CardFooter className="flex gap-2">
                     <Button
                       variant="outline"
-                      disabled={!provider || Boolean(testingProviderId)}
+                      disabled={!provider || testingProviderIds.length > 0}
                       onClick={() => provider && void testProvider(provider)}
                     >
-                      {provider && testingProviderId === provider.id ? (
+                      {provider && testingProviderIds.includes(provider.id) ? (
                         <Loader2Icon data-icon="inline-start" />
                       ) : (
                         <RefreshCwIcon data-icon="inline-start" />
@@ -7889,7 +8012,7 @@ function SettingsPanel({
                       disabled={
                         !provider ||
                         settings.providers.length <= 1 ||
-                        testingProviderId === provider?.id
+                        testingProviderIds.includes(provider?.id ?? "")
                       }
                       onClick={() => provider && removeProvider(provider.id)}
                     >

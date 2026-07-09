@@ -20,6 +20,8 @@ const recordSchema = z.object({
     .optional(),
   status: z.enum(["done", "error"]),
   elapsedMs: z.number(),
+  inputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
   message: z.string(),
 })
 
