@@ -118,6 +118,21 @@ export async function syncWorkspace(
       count++
     }
 
+    const modelStatsPath = `${process.env.NOVEL_CONFIG_DIR ?? ".handy-novel"}/modelStats.json`
+    if (await fs.pathExists(modelStatsPath)) {
+      const settingsRemote = `${ROOT_DIR}/settings`
+      await ensureDirectory(client, settingsRemote)
+      const content = await fs.readFile(modelStatsPath)
+      await client.putFileContents(
+        `${settingsRemote}/modelStats.json`,
+        content,
+        {
+          overwrite: true,
+        }
+      )
+      count++
+    }
+
     return {
       success: true,
       message: `同步成功，上传 ${count} 个文件`,

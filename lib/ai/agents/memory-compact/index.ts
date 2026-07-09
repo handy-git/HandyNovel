@@ -3,6 +3,7 @@ import {
   createClient,
   defaultThinking,
   fallbackMemory,
+  getProviderById,
   isProviderReady,
   memoryCompactResponseSchema,
   normalizeReturnedMemory,
@@ -13,9 +14,14 @@ import {
 import { getProviderForScene } from "@/lib/app-settings"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 
-export async function callMemoryCompact(project: ProjectPayload | undefined) {
+export async function callMemoryCompact(
+  project: ProjectPayload | undefined,
+  providerOverrideId?: string
+) {
   const settings = await getWorkspaceSettings()
-  const provider = await getProviderForScene("memoryCompact")
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene("memoryCompact")
 
   if (!isProviderReady(provider)) {
     throw new Error("未配置记忆梳理模型，请先检查场景绑定")
@@ -62,6 +68,10 @@ function memoryCompactPrompt(
   return [
     prompt,
     "任务：梳理当前项目记忆，去重、合并近义条目、压缩过长内容，保留长期影响续写的信息。",
+    "输出的是整理后的最终完整记忆，不是增量补丁；每个数组都必须是整理后的最终列表。",
+    "数量规则：金手指最多 5 条，只保留核心机制、能力边界和关键代价，不要按每次使用扩展；世界观最多 10 条；约束最多 10 条；风格最多 10 条。当前超过上限时，必须合并压缩到上限以内。",
+    "大纲、角色、时间线不设固定数量上限，但必须合并同类项、删除已无用或重复的信息，避免无限增长。",
+    "输出列表按长期重要度排序，越核心越靠前；超过上限时优先保留仍会影响后续续写的条目。",
     "不要删除 analyzedChapterIds，不要新增章节事实；只整理已有记忆。角色 id 尽量保持稳定。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "最近章节仅用于判断 lastSeen 和状态，不要当成新分析任务：",

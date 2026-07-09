@@ -17,6 +17,7 @@ import {
   EyeOffIcon,
   FileTextIcon,
   FolderOpenIcon,
+  GripVerticalIcon,
   KeyRoundIcon,
   Loader2Icon,
   PanelLeftCloseIcon,
@@ -50,6 +51,7 @@ import {
   appendEmptyChapter,
   buildContinuation,
   buildExportText,
+  createEmptyMemory,
   getActiveChapter,
   mergeMemory,
   updateChapterContent,
@@ -67,6 +69,7 @@ import type {
   WorkspaceSettings,
   WorkspaceUiSettings,
 } from "@/lib/app-settings"
+import type { ModelAnalysisStat } from "@/lib/model-stats"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -161,6 +164,7 @@ type MainTab =
   | "goldenFinger"
   | "worldbuilding"
   | "constraints"
+  | "analysis"
   | "settings"
 type SettingsTab =
   "models" | "scenes" | "prompts" | "analyze" | "writing" | "webdav"
@@ -198,6 +202,7 @@ type AnalysisChapterRun = {
 
 type AnalysisChapterAttempt = {
   id: string
+  providerIds: string[]
   providerLabel: string
   status: "running" | "done" | "error"
   startedAt: number
@@ -229,13 +234,24 @@ type AnalysisAgentStatus = {
   elapsedMs: number
   detail: string
   result?: unknown
+  providerId?: string
+  providerText?: string
+  retryNextAt?: number
+  retryProviderId?: string
+  retryProviderName?: string
+  retryAttempt?: number
+  retryMax?: number
 }
 
 type ChapterAgentKey = "plot" | "timeline" | "characters" | "setting" | "style"
+type RetryableAgentKey = ChapterAgentKey | "memoryCompact"
 type ChapterAgentResults = Partial<Record<ChapterAgentKey, unknown>>
+type AgentRetryWaiter = {
+  agentId: ChapterAgentKey
+  providerId: string
+  ready: Promise<void>
+}
 
-const currentSceneProviderValue = "__current_scene_provider__"
-type RetryProviderValue = string | typeof currentSceneProviderValue
 const chapterAgentKeys: ChapterAgentKey[] = [
   "plot",
   "timeline",
@@ -250,6 +266,22 @@ type AnalysisRunStats = {
   totalMs: number
   maxTokens: number
   maxMs: number
+}
+
+type ModelStat = {
+  providerId: string
+  name: string
+  model: string
+  enabled: boolean
+  total: number
+  success: number
+  failed: number
+  running: number
+  totalMs: number
+  averageMs: number
+  successRate: number
+  failureRate: number
+  failures: Array<{ reason: string; count: number }>
 }
 
 type AnalysisError = {
@@ -291,7 +323,6 @@ const defaultPanelLayout: PanelLayout = {
 }
 
 const panelLayoutStorageKey = "handy-novel-panel-layout"
-const maxAnalyzeRetries = 3
 
 const defaultPanelVisibility: PanelVisibility = {
   chapters: true,
@@ -403,7 +434,7 @@ const defaultSettings: AppSettings = {
     styleAnalyze:
       "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
     memoryCompact:
-      "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。不要新增章节事实，角色 id 尽量保持稳定。",
+      "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
     continue:
       "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。",
   },
@@ -457,6 +488,9 @@ export function NovelWorkbench() {
   const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([])
   const [chapterOrder, setChapterOrder] = useState<"asc" | "desc">("asc")
   const [settings, setSettings] = useState<AppSettings>(defaultSettings)
+  const [modelStats, setModelStats] = useState<
+    Record<string, ModelAnalysisStat>
+  >({})
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings>(
     defaultWorkspaceSettings
   )
@@ -484,12 +518,14 @@ export function NovelWorkbench() {
   })
   const [analysisError, setAnalysisError] = useState<AnalysisError | null>(null)
   const shouldStopAnalyzeRef = useRef(false)
-  const retryNowRef = useRef<(() => void) | null>(null)
+  const agentRetryNowRef = useRef<
+    Partial<Record<RetryableAgentKey, () => void>>
+  >({})
   const chapterAgentResultsRef = useRef<ChapterAgentResults>({})
   const analysisAgentsRef = useRef<AnalysisAgentStatus[]>([])
-  const retryAgentsRef = useRef<ChapterAgentKey[] | null>(null)
-  const retryProviderOverrideRef = useRef<string | undefined>(undefined)
-  const lastAnalyzeProviderOverrideRef = useRef<string | undefined>(undefined)
+  const agentProviderAttemptsRef = useRef<
+    Partial<Record<ChapterAgentKey, string[]>>
+  >({})
   const [isWriting, setIsWriting] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isDeletingChapters, setIsDeletingChapters] = useState(false)
@@ -616,6 +652,7 @@ export function NovelWorkbench() {
     }, 0)
     void loadWorkspaceState()
     void loadSettings()
+    void loadModelStats()
     void loadWorkspaceSettings()
 
     return () => window.clearTimeout(timer)
@@ -704,6 +741,15 @@ export function NovelWorkbench() {
     setSettings((await response.json()) as AppSettings)
   }
 
+  async function loadModelStats() {
+    const response = await fetch("/api/model-stats")
+    if (!response.ok) {
+      setModelStats({})
+      return
+    }
+    setModelStats((await response.json()) as Record<string, ModelAnalysisStat>)
+  }
+
   async function loadWorkspaceSettings() {
     const response = await fetch("/api/workspace-settings")
     if (!response.ok) {
@@ -755,6 +801,7 @@ export function NovelWorkbench() {
         resetStoredProject()
         const projects = await loadProjectSummaries()
         await loadSettings()
+        await loadModelStats()
         await loadWorkspaceSettings()
         if (projects[0]) {
           await loadProject(projects[0].id, false)
@@ -777,6 +824,7 @@ export function NovelWorkbench() {
       resetStoredProject()
       const projects = await loadProjectSummaries()
       await loadSettings()
+      await loadModelStats()
       await loadWorkspaceSettings()
       if (projects[0]) {
         await loadProject(projects[0].id, false)
@@ -1103,9 +1151,8 @@ export function NovelWorkbench() {
     setAnalysisProgress({ done: 0, total: pending.length })
     setAnalysisError(null)
     analysisAgentsRef.current = []
-    retryAgentsRef.current = null
-    retryProviderOverrideRef.current = undefined
-    lastAnalyzeProviderOverrideRef.current = undefined
+    agentRetryNowRef.current = {}
+    agentProviderAttemptsRef.current = {}
     setAnalysisActivity({
       status: "running",
       currentTitle: pending[0]?.title ?? "",
@@ -1123,9 +1170,7 @@ export function NovelWorkbench() {
     })
     let current = project
     let hasSkippedChapter = false
-    let lastAutoCompactAnalyzeCount =
-      Math.floor(current.memory.analyzedChapterIds.length / compactInterval) *
-      compactInterval
+    let successfulAnalyzeSinceCompact = 0
 
     try {
       for (
@@ -1136,9 +1181,6 @@ export function NovelWorkbench() {
         const batch = pending.slice(batchStart, batchStart + autoBatchCount)
         for (const [batchIndex, chapter] of batch.entries()) {
           const index = batchStart + batchIndex
-          const wasAnalyzed = current.memory.analyzedChapterIds.includes(
-            chapter.id
-          )
           const nextProject = await analyzeChapterWithRetry(
             current,
             chapter,
@@ -1148,15 +1190,10 @@ export function NovelWorkbench() {
           )
           if (nextProject) {
             current = nextProject
-            const analyzedCount = current.memory.analyzedChapterIds.length
-            if (
-              !wasAnalyzed &&
-              analyzedCount > 0 &&
-              analyzedCount - lastAutoCompactAnalyzeCount >= compactInterval
-            ) {
+            successfulAnalyzeSinceCompact += 1
+            if (successfulAnalyzeSinceCompact >= compactInterval) {
               current = await compactMemoryAndSave(current, "auto")
-              lastAutoCompactAnalyzeCount =
-                current.memory.analyzedChapterIds.length
+              successfulAnalyzeSinceCompact = 0
             }
           } else if (!shouldStopAnalyzeRef.current) {
             hasSkippedChapter = true
@@ -1191,7 +1228,7 @@ export function NovelWorkbench() {
       setIsAnalyzing(false)
       setIsAnalyzeStopping(false)
       shouldStopAnalyzeRef.current = false
-      retryNowRef.current = null
+      agentRetryNowRef.current = {}
     }
   }
 
@@ -1202,114 +1239,69 @@ export function NovelWorkbench() {
     total: number,
     retryDelayMs: number
   ) {
-    const retryLimit = getAnalyzeRetryLimit(settings.providers)
+    if (shouldStopAnalyzeRef.current) {
+      return null
+    }
 
-    for (let retryCount = 0; retryCount <= retryLimit; retryCount += 1) {
+    analysisAgentsRef.current = []
+    chapterAgentResultsRef.current = {}
+    agentRetryNowRef.current = {}
+    agentProviderAttemptsRef.current = {}
+    setAnalysisError(null)
+    setAnalysisProgress({ done: index, total })
+
+    try {
+      return await analyzeChapterAndSave(current, chapter)
+    } catch (error) {
       if (shouldStopAnalyzeRef.current) {
         return null
       }
 
-      try {
-        if (retryCount === 0) {
-          analysisAgentsRef.current = []
-          chapterAgentResultsRef.current = {}
-          retryAgentsRef.current = null
-          retryProviderOverrideRef.current = undefined
-          lastAnalyzeProviderOverrideRef.current = undefined
-        }
-        setAnalysisError(null)
-        setAnalysisProgress({ done: index, total })
-        return await analyzeChapterAndSave(current, chapter)
-      } catch (error) {
-        const chapterLabel = getChapterLabel(chapter)
-        const message = cleanChapterError(
-          error instanceof Error ? error.message : "本章搜刮失败，结果未保存",
-          chapter,
-          chapterLabel
-        )
-        if (retryCount >= retryLimit) {
-          setAnalysisError({
-            chapterLabel,
-            message,
-            retryCount,
-            maxRetries: retryLimit,
-            nextRetryAt: 0,
-            skipped: true,
-          })
-          markChapterSkipped(chapter.id)
-          toast.error(`${chapterLabel} 重试 ${retryLimit} 次仍失败，已跳过`)
-          if (total === 1) {
-            throw new Error(
-              `${chapterLabel} 重试 ${retryLimit} 次仍失败，本章结果未保存`
-            )
-          }
-          return null
-        }
-
-        const autoRetryProviderId = getNextAutoRetryProviderId(
-          analysisAgentsRef.current,
-          settings.sceneProviderIds,
-          settings.providers,
-          lastAnalyzeProviderOverrideRef.current
-        )
-        retryProviderOverrideRef.current = autoRetryProviderId
-        const autoRetryProviderName = autoRetryProviderId
-          ? settings.providers.find(
-              (provider) => provider.id === autoRetryProviderId
-            )?.name
-          : undefined
-        const retryDelaySeconds = Math.ceil(retryDelayMs / 1000)
-        const nextRetryAt = Date.now() + retryDelayMs
-        setAnalysisError({
-          chapterLabel,
-          message,
-          retryCount: retryCount + 1,
-          maxRetries: retryLimit,
-          nextRetryAt,
-          skipped: false,
-          autoRetryProviderName,
-        })
-        toast.error(
-          `${chapterLabel} 搜刮失败，${retryDelaySeconds} 秒后自动重试`
-        )
-        await waitAnalyzeRetry(nextRetryAt)
-        if (shouldStopAnalyzeRef.current) {
-          return null
-        }
-      }
-    }
-
-    return null
-  }
-
-  function retryAnalyzeNow(providerOverrideId?: string) {
-    retryProviderOverrideRef.current = providerOverrideId
-    retryNowRef.current?.()
-  }
-
-  function waitAnalyzeRetry(nextRetryAt: number) {
-    return new Promise<void>((resolve) => {
-      const finish = () => {
-        retryNowRef.current = null
-        resolve()
-      }
-      const timeout = window.setTimeout(
-        finish,
-        Math.max(0, nextRetryAt - Date.now())
+      const chapterLabel = getChapterLabel(chapter)
+      const message = cleanChapterError(
+        error instanceof Error ? error.message : "本章搜刮失败，结果未保存",
+        chapter,
+        chapterLabel
       )
-      retryNowRef.current = () => {
-        window.clearTimeout(timeout)
-        finish()
+      const saved = await retryFailedAgentsForChapter(
+        current,
+        chapter,
+        retryDelayMs
+      )
+
+      if (saved) {
+        return saved
       }
-    })
+      if (shouldStopAnalyzeRef.current) {
+        return null
+      }
+
+      const retryMax = getAvailableProviders(settings.providers).length
+      setAnalysisError({
+        chapterLabel,
+        message,
+        retryCount: retryMax,
+        maxRetries: retryMax,
+        nextRetryAt: 0,
+        skipped: true,
+      })
+      markChapterSkipped(chapter.id)
+      toast.error(`${chapterLabel} 可用模型均失败，已跳过`)
+      if (total === 1) {
+        throw new Error(`${chapterLabel} 可用模型均失败，本章结果未保存`)
+      }
+      return null
+    }
   }
 
   function startChapterAttempt(
     chapter: NovelProject["chapters"][number],
+    providerIds: string[],
     providerLabel: string
   ) {
     const attempt: AnalysisChapterAttempt = {
       id: `${chapter.id}-${Date.now()}`,
+      providerIds,
       providerLabel,
       status: "running",
       startedAt: Date.now(),
@@ -1438,20 +1430,9 @@ export function NovelWorkbench() {
     current: NovelProject,
     chapter: NovelProject["chapters"][number]
   ) {
-    const forcedRetryAgents = retryAgentsRef.current
-    const providerOverrideId = retryProviderOverrideRef.current
-    lastAnalyzeProviderOverrideRef.current = providerOverrideId
-    retryAgentsRef.current = null
-    retryProviderOverrideRef.current = undefined
-    const failedAgents = getFailedAgentIds(analysisAgentsRef.current)
-    const retryingAgents =
-      forcedRetryAgents ?? (failedAgents.length > 0 ? failedAgents : undefined)
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
-      agents: retryingAgents,
-      agentResults: retryingAgents ? chapterAgentResultsRef.current : undefined,
-      providerOverrideId,
       project: {
         id: current.id,
         name: current.name,
@@ -1461,18 +1442,20 @@ export function NovelWorkbench() {
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
-    const nextAgents = retryingAgents
-      ? markAgentsRetrying(analysisAgentsRef.current, retryingAgents)
-      : []
+    const nextAgents: AnalysisAgentStatus[] = []
+    const attemptProviderIds = getAnalyzeAttemptProviderIds(
+      undefined,
+      undefined,
+      settings.sceneProviderIds,
+      settings.providers
+    )
+    rememberAgentProviderAttempts(chapterAgentKeys)
     const attemptId = startChapterAttempt(
       chapter,
-      getAnalyzeAttemptProviderLabel(
-        providerOverrideId,
-        retryingAgents,
-        settings.sceneProviderIds,
-        settings.providers
-      )
+      attemptProviderIds,
+      getAnalyzeAttemptProviderLabel(attemptProviderIds, settings.providers)
     )
+    const recordedAgentStats = new Set<ChapterAgentKey>()
     analysisAgentsRef.current = nextAgents
 
     setAnalysisActivity((activity) => {
@@ -1487,9 +1470,7 @@ export function NovelWorkbench() {
         logName: `${chapter.id}.json`,
       }
     })
-    if (!retryingAgents) {
-      chapterAgentResultsRef.current = {}
-    }
+    chapterAgentResultsRef.current = {}
 
     try {
       const response = await fetch("/api/ai", {
@@ -1512,7 +1493,12 @@ export function NovelWorkbench() {
         )
       }
 
-      const data = await readAnalyzeStream(response, chapter)
+      const data = await readAnalyzeStream(
+        response,
+        chapter,
+        undefined,
+        recordedAgentStats
+      )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error(
           `${getChapterLabel(chapter)} 搜刮结果异常，本章结果未保存`
@@ -1543,6 +1529,14 @@ export function NovelWorkbench() {
 
       return saved
     } catch (error) {
+      if (recordedAgentStats.size === 0) {
+        recordModelStats(
+          attemptProviderIds,
+          "error",
+          Date.now() - startedAt,
+          error instanceof Error ? error.message : "搜刮失败"
+        )
+      }
       finishChapterAttempt(
         chapter.id,
         attemptId,
@@ -1553,9 +1547,347 @@ export function NovelWorkbench() {
     }
   }
 
+  async function retryFailedAgentsForChapter(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number],
+    retryDelayMs: number
+  ) {
+    let latestData: AiResponse | null = null
+
+    while (!shouldStopAnalyzeRef.current) {
+      const retryAgents = getRetriableAgentIds().filter((agentId) =>
+        Boolean(getNextAgentRetryProviderId(agentId))
+      )
+      if (retryAgents.length === 0) {
+        break
+      }
+
+      const nextRetryAt = Date.now() + retryDelayMs
+      const waiters: AgentRetryWaiter[] = retryAgents
+        .map((agentId) => {
+          const providerId = getNextAgentRetryProviderId(agentId)
+          if (!providerId) {
+            return null
+          }
+
+          scheduleAgentRetry(agentId, providerId, nextRetryAt)
+          return {
+            agentId,
+            providerId,
+            ready: waitAgentRetry(agentId, nextRetryAt),
+          }
+        })
+        .filter((waiter): waiter is AgentRetryWaiter => Boolean(waiter))
+
+      while (waiters.length > 0 && !shouldStopAnalyzeRef.current) {
+        const ready = await Promise.race(
+          waiters.map((waiter) => waiter.ready.then(() => waiter))
+        )
+        const index = waiters.indexOf(ready)
+        if (index >= 0) {
+          waiters.splice(index, 1)
+        }
+        if (shouldStopAnalyzeRef.current) {
+          break
+        }
+
+        try {
+          latestData = await retryChapterAgent(
+            current,
+            chapter,
+            ready.agentId,
+            ready.providerId
+          )
+        } catch {
+          // 单个 Agent 失败后继续尝试它的下一个可用模型。
+        }
+
+        if (isChapterAgentComplete()) {
+          return saveRetriedChapter(current, chapter, latestData)
+        }
+      }
+    }
+
+    return null
+  }
+
+  function getRetriableAgentIds() {
+    const failedAgents = getFailedAgentIds(analysisAgentsRef.current)
+    if (failedAgents.length > 0) {
+      return failedAgents
+    }
+
+    return chapterAgentKeys.filter(
+      (agentId) => !chapterAgentResultsRef.current[agentId]
+    )
+  }
+
+  function rememberAgentProviderAttempts(
+    agentIds: ChapterAgentKey[],
+    providerOverrideId?: string
+  ) {
+    for (const agentId of agentIds) {
+      const providerId =
+        providerOverrideId ??
+        getAgentProviderId(
+          agentId,
+          settings.sceneProviderIds,
+          settings.providers
+        )
+      if (!providerId) {
+        continue
+      }
+
+      const currentAttempts = agentProviderAttemptsRef.current[agentId] ?? []
+      if (!currentAttempts.includes(providerId)) {
+        agentProviderAttemptsRef.current = {
+          ...agentProviderAttemptsRef.current,
+          [agentId]: [...currentAttempts, providerId],
+        }
+      }
+    }
+  }
+
+  function getNextAgentRetryProviderId(agentId: ChapterAgentKey) {
+    const providers = getAvailableProviders(settings.providers)
+    if (providers.length === 0) {
+      return undefined
+    }
+
+    const attempts = agentProviderAttemptsRef.current[agentId] ?? []
+    const lastProviderId =
+      attempts.at(-1) ??
+      getAgentProviderId(agentId, settings.sceneProviderIds, settings.providers)
+    const lastIndex = providers.findIndex(
+      (provider) => provider.id === lastProviderId
+    )
+    const baseIndex = lastIndex >= 0 ? lastIndex : -1
+
+    for (let offset = 1; offset <= providers.length; offset += 1) {
+      const provider = providers[(baseIndex + offset) % providers.length]
+      if (provider && !attempts.includes(provider.id)) {
+        return provider.id
+      }
+    }
+
+    return undefined
+  }
+
+  function scheduleAgentRetry(
+    agentId: ChapterAgentKey,
+    providerId: string,
+    nextRetryAt: number
+  ) {
+    const provider = settings.providers.find((item) => item.id === providerId)
+    const attempts = agentProviderAttemptsRef.current[agentId] ?? []
+    const retryMax = getAvailableProviders(settings.providers).length
+    const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+      id: agentId,
+      label:
+        analysisAgentsRef.current.find((agent) => agent.id === agentId)
+          ?.label ?? getAgentLabel(agentId),
+      description:
+        analysisAgentsRef.current.find((agent) => agent.id === agentId)
+          ?.description ?? "",
+      status: "error",
+      startedAt:
+        analysisAgentsRef.current.find((agent) => agent.id === agentId)
+          ?.startedAt ?? 0,
+      finishedAt: Date.now(),
+      elapsedMs:
+        analysisAgentsRef.current.find((agent) => agent.id === agentId)
+          ?.elapsedMs ?? 0,
+      detail:
+        analysisAgentsRef.current.find((agent) => agent.id === agentId)
+          ?.detail ?? "执行失败",
+      retryNextAt: nextRetryAt,
+      retryProviderId: providerId,
+      retryProviderName: provider ? getProviderName(provider) : providerId,
+      retryAttempt: attempts.length + 1,
+      retryMax,
+    })
+    analysisAgentsRef.current = nextAgents
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      agents: nextAgents,
+    }))
+  }
+
+  function waitAgentRetry(agentId: RetryableAgentKey, nextRetryAt: number) {
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        const { [agentId]: _finished, ...rest } = agentRetryNowRef.current
+        agentRetryNowRef.current = rest
+        resolve()
+      }
+      const timeout = window.setTimeout(
+        finish,
+        Math.max(0, nextRetryAt - Date.now())
+      )
+      agentRetryNowRef.current = {
+        ...agentRetryNowRef.current,
+        [agentId]: () => {
+          window.clearTimeout(timeout)
+          finish()
+        },
+      }
+    })
+  }
+
+  async function retryChapterAgent(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number],
+    agentId: ChapterAgentKey,
+    providerId: string
+  ) {
+    const requestPayload = {
+      mode: "chapterAnalyze",
+      stream: true,
+      agents: [agentId],
+      agentResults: chapterAgentResultsRef.current,
+      providerOverrideId: providerId,
+      project: {
+        id: current.id,
+        name: current.name,
+        memory: current.memory,
+        chapter,
+      },
+    }
+    const startedAt = Date.now()
+    const inputTokens = estimateTokens(requestPayload)
+    const attemptId = startChapterAttempt(
+      chapter,
+      [providerId],
+      getAnalyzeAttemptProviderLabel([providerId], settings.providers)
+    )
+    const recordedAgentStats = new Set<ChapterAgentKey>()
+    rememberAgentProviderAttempts([agentId], providerId)
+    const nextAgents = markAgentsRetrying(
+      analysisAgentsRef.current,
+      [agentId],
+      providerId,
+      getProviderText(providerId, settings.providers)
+    )
+    analysisAgentsRef.current = nextAgents
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      status: shouldStopAnalyzeRef.current ? "stopping" : "running",
+      chapterStartedAt: startedAt,
+      inputTokens: activity.inputTokens + inputTokens,
+      agents: nextAgents,
+    }))
+
+    try {
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestPayload),
+      })
+      if (!response.ok) {
+        throw new Error((await readResponseError(response)) || "Agent 重试失败")
+      }
+      if (!response.body) {
+        throw new Error("Agent 重试结果为空")
+      }
+
+      const data = await readAnalyzeStream(
+        response,
+        chapter,
+        providerId,
+        recordedAgentStats
+      )
+      if (data.mode !== "chapterAnalyze" || !data.memory) {
+        throw new Error("Agent 重试结果异常")
+      }
+
+      const outputTokens = estimateTokens(data)
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        outputTokens: activity.outputTokens + outputTokens,
+        runStats: addRunStat(
+          activity.runStats,
+          inputTokens + outputTokens,
+          Date.now() - startedAt
+        ),
+        lastHighlights: collectMemoryHighlights(data.memory),
+      }))
+      finishChapterAttempt(chapter.id, attemptId, "done", "Agent 重试完成")
+
+      return data
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Agent 重试失败"
+      if (!recordedAgentStats.has(agentId)) {
+        recordModelStats([providerId], "error", Date.now() - startedAt, message)
+      }
+      const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+        id: agentId,
+        label:
+          analysisAgentsRef.current.find((agent) => agent.id === agentId)
+            ?.label ?? getAgentLabel(agentId),
+        description:
+          analysisAgentsRef.current.find((agent) => agent.id === agentId)
+            ?.description ?? "",
+        status: "error",
+        startedAt,
+        finishedAt: Date.now(),
+        elapsedMs: Date.now() - startedAt,
+        detail: message,
+        providerId,
+        providerText:
+          analysisAgentsRef.current.find((agent) => agent.id === agentId)
+            ?.providerText ?? getProviderText(providerId, settings.providers),
+        retryNextAt: 0,
+        retryProviderId: "",
+        retryProviderName: "",
+      })
+      analysisAgentsRef.current = nextAgents
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        agents: nextAgents,
+      }))
+      finishChapterAttempt(chapter.id, attemptId, "error", message)
+      throw error
+    }
+  }
+
+  function isChapterAgentComplete() {
+    return chapterAgentKeys.every(
+      (agentId) => chapterAgentResultsRef.current[agentId]
+    )
+  }
+
+  async function saveRetriedChapter(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number],
+    data: AiResponse | null
+  ) {
+    if (!data?.memory) {
+      return null
+    }
+
+    const memory = mergeMemory(current.memory, {
+      ...data.memory,
+      analyzedChapterIds: [
+        ...(data.memory.analyzedChapterIds ?? []),
+        chapter.id,
+      ],
+    })
+    const saved = await saveProject({ ...current, memory }, false)
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      lastHighlights: collectMemoryHighlights(memory),
+    }))
+
+    return saved
+  }
+
   async function readAnalyzeStream(
     response: Response,
-    chapter: NovelProject["chapters"][number]
+    chapter: NovelProject["chapters"][number],
+    providerOverrideId?: string,
+    recordedAgentStats = new Set<ChapterAgentKey>()
   ) {
     const reader = response.body!.getReader()
     const decoder = new TextDecoder()
@@ -1578,6 +1910,24 @@ export function NovelWorkbench() {
         const event = parseAnalyzeEvent(line)
 
         if (event.type === "agentStart") {
+          const providerId =
+            event.agent && isChapterAgentKey(event.agent)
+              ? getAgentProviderId(
+                  event.agent,
+                  settings.sceneProviderIds,
+                  settings.providers,
+                  providerOverrideId
+                )
+              : ""
+          const providerText =
+            event.agent && isChapterAgentKey(event.agent)
+              ? getAgentProviderText(
+                  event.agent,
+                  settings.sceneProviderIds,
+                  settings.providers,
+                  providerOverrideId
+                )
+              : ""
           const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
             id: event.agent ?? "",
             label: event.label ?? "Agent",
@@ -1587,6 +1937,11 @@ export function NovelWorkbench() {
             finishedAt: 0,
             elapsedMs: 0,
             detail: "运行中",
+            providerId,
+            providerText,
+            retryNextAt: 0,
+            retryProviderId: "",
+            retryProviderName: "",
           })
           analysisAgentsRef.current = nextAgents
 
@@ -1615,8 +1970,49 @@ export function NovelWorkbench() {
             elapsedMs: event.elapsedMs ?? 0,
             detail: getAgentDetail(event.result),
             result: event.result,
+            providerId:
+              currentAgent?.providerId ||
+              (event.agent && isChapterAgentKey(event.agent)
+                ? getAgentProviderId(
+                    event.agent,
+                    settings.sceneProviderIds,
+                    settings.providers,
+                    providerOverrideId
+                  )
+                : ""),
+            providerText:
+              currentAgent?.providerText ??
+              (event.agent && isChapterAgentKey(event.agent)
+                ? getAgentProviderText(
+                    event.agent,
+                    settings.sceneProviderIds,
+                    settings.providers,
+                    providerOverrideId
+                  )
+                : ""),
+            retryNextAt: 0,
+            retryProviderId: "",
+            retryProviderName: "",
+            retryAttempt: 0,
+            retryMax: 0,
           })
           analysisAgentsRef.current = nextAgents
+          if (event.agent && isChapterAgentKey(event.agent)) {
+            recordModelStats(
+              [
+                getAgentProviderId(
+                  event.agent,
+                  settings.sceneProviderIds,
+                  settings.providers,
+                  providerOverrideId
+                ),
+              ],
+              "done",
+              event.elapsedMs ?? 0,
+              `${event.label ?? "Agent"} 完成`
+            )
+            recordedAgentStats.add(event.agent)
+          }
 
           setAnalysisActivity((activity) => ({
             ...activity,
@@ -1636,8 +2032,44 @@ export function NovelWorkbench() {
             finishedAt: Date.now(),
             elapsedMs: 0,
             detail: event.error ?? "执行失败",
+            providerId:
+              currentAgent?.providerId ||
+              (event.agent && isChapterAgentKey(event.agent)
+                ? getAgentProviderId(
+                    event.agent,
+                    settings.sceneProviderIds,
+                    settings.providers,
+                    providerOverrideId
+                  )
+                : ""),
+            providerText:
+              currentAgent?.providerText ??
+              (event.agent && isChapterAgentKey(event.agent)
+                ? getAgentProviderText(
+                    event.agent,
+                    settings.sceneProviderIds,
+                    settings.providers,
+                    providerOverrideId
+                  )
+                : ""),
           })
           analysisAgentsRef.current = nextAgents
+          if (event.agent && isChapterAgentKey(event.agent)) {
+            recordModelStats(
+              [
+                getAgentProviderId(
+                  event.agent,
+                  settings.sceneProviderIds,
+                  settings.providers,
+                  providerOverrideId
+                ),
+              ],
+              "error",
+              0,
+              event.error ?? "执行失败"
+            )
+            recordedAgentStats.add(event.agent)
+          }
 
           setAnalysisActivity((activity) => ({
             ...activity,
@@ -1645,6 +2077,25 @@ export function NovelWorkbench() {
           }))
         }
         if (event.type === "error") {
+          const failedRunningAgents = analysisAgentsRef.current.filter(
+            (agent) => agent.status === "running" && isChapterAgentKey(agent.id)
+          )
+          for (const agent of failedRunningAgents) {
+            recordModelStats(
+              [
+                getAgentProviderId(
+                  agent.id as ChapterAgentKey,
+                  settings.sceneProviderIds,
+                  settings.providers,
+                  providerOverrideId
+                ),
+              ],
+              "error",
+              agent.startedAt ? Date.now() - agent.startedAt : 0,
+              event.error ?? "执行失败"
+            )
+            recordedAgentStats.add(agent.id as ChapterAgentKey)
+          }
           const nextAgents = analysisAgentsRef.current.map((agent) =>
             agent.status === "running"
               ? {
@@ -1652,6 +2103,7 @@ export function NovelWorkbench() {
                   status: "error" as const,
                   finishedAt: Date.now(),
                   detail: event.error ?? "执行失败",
+                  providerText: agent.providerText ?? "",
                 }
               : agent
           )
@@ -1696,15 +2148,29 @@ export function NovelWorkbench() {
   }
 
   async function retryAgent(agentId: string, providerOverrideId?: string) {
-    if (!project || isWriting || isCompacting || !isChapterAgentKey(agentId)) {
+    if (!project || isWriting) {
+      return
+    }
+
+    if (agentId === "memoryCompact") {
+      if (isCompacting) {
+        const retryNow = agentRetryNowRef.current.memoryCompact
+        if (retryNow) {
+          retryNow()
+          toast("已开始重试记忆梳理 Agent")
+        }
+      }
+      return
+    }
+
+    if (isCompacting || !isChapterAgentKey(agentId)) {
       return
     }
 
     if (isAnalyzing) {
-      if (retryNowRef.current) {
-        retryAgentsRef.current = [agentId]
-        retryProviderOverrideRef.current = providerOverrideId
-        retryNowRef.current()
+      const retryNow = agentRetryNowRef.current[agentId]
+      if (retryNow) {
+        retryNow()
         toast("已开始重试当前 Agent")
       }
       return
@@ -1733,7 +2199,22 @@ export function NovelWorkbench() {
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
-    const nextAgents = markAgentsRetrying(analysisAgentsRef.current, [agentId])
+    const retryProviderIds = providerOverrideId
+      ? [providerOverrideId]
+      : [
+          getAgentProviderId(
+            agentId,
+            settings.sceneProviderIds,
+            settings.providers
+          ),
+        ]
+    const recordedAgentStats = new Set<ChapterAgentKey>()
+    const nextAgents = markAgentsRetrying(
+      analysisAgentsRef.current,
+      [agentId],
+      retryProviderIds[0],
+      getProviderText(retryProviderIds[0], settings.providers)
+    )
     analysisAgentsRef.current = nextAgents
 
     setAnalysisActivity((activity) => {
@@ -1759,7 +2240,12 @@ export function NovelWorkbench() {
         throw new Error("Agent 重试结果为空")
       }
 
-      const data = await readAnalyzeStream(response, chapter)
+      const data = await readAnalyzeStream(
+        response,
+        chapter,
+        providerOverrideId,
+        recordedAgentStats
+      )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error("Agent 重试结果异常")
       }
@@ -1822,6 +2308,11 @@ export function NovelWorkbench() {
           finishedAt: Date.now(),
           elapsedMs: Date.now() - startedAt,
           detail: error instanceof Error ? error.message : "Agent 重试失败",
+          providerId: retryProviderIds[0],
+          providerText:
+            activity.agents.find((agent) => agent.id === agentId)
+              ?.providerText ??
+            getProviderText(retryProviderIds[0], settings.providers),
         })
         analysisAgentsRef.current = nextAgents
 
@@ -1831,6 +2322,14 @@ export function NovelWorkbench() {
           agents: nextAgents,
         }
       })
+      if (!recordedAgentStats.has(agentId)) {
+        recordModelStats(
+          retryProviderIds,
+          "error",
+          Date.now() - startedAt,
+          error instanceof Error ? error.message : "Agent 重试失败"
+        )
+      }
       toast.error(error instanceof Error ? error.message : "Agent 重试失败")
     }
   }
@@ -1840,87 +2339,160 @@ export function NovelWorkbench() {
     source: "auto" | "manual"
   ) {
     setIsCompacting(true)
-    const startedAt = Date.now()
-    const compactRunId = startCompactRun(current, source, startedAt)
-    const requestPayload = {
-      mode: "memoryCompact",
-      project: {
-        id: current.id,
-        name: current.name,
-        memory: current.memory,
-        recentChapters: current.chapters.slice(-5),
-      },
-    }
-    const inputTokens = estimateTokens(requestPayload)
-    setAnalysisActivity((activity) => ({
-      ...activity,
-      status: "running",
-      currentTitle: "记忆梳理",
-      currentChapterIndex: 0,
-      chapterStartedAt: startedAt,
-      inputTokens: activity.inputTokens + inputTokens,
-      agents: upsertAgentStatus(activity.agents, {
-        id: "memoryCompact",
-        label: "记忆梳理 Agent",
-        description: source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
-        status: "running",
-        startedAt,
-        finishedAt: 0,
-        elapsedMs: 0,
-        detail: "去重、压缩和校准长期记忆",
-      }),
-      logName: "memory-compact.json",
-    }))
+    const compactRunId = startCompactRun(current, source, Date.now())
+    const providers = getOrderedProviders(
+      settings.sceneProviderIds.memoryCompact,
+      settings.providers
+    )
+    const retryDelayMs =
+      Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
+    let lastMessage =
+      providers.length > 0 ? "记忆梳理失败" : "没有启用的记忆梳理模型"
 
     try {
-      const response = await fetch("/api/ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(requestPayload),
-      })
-      const data = (await response.json()) as AiResponse & AiErrorResponse
-      if (!response.ok || data.mode !== "memoryCompact" || !data.memory) {
-        throw new Error(data.error || "记忆梳理失败")
+      for (const [index, provider] of providers.entries()) {
+        const startedAt = Date.now()
+        const requestPayload = {
+          mode: "memoryCompact",
+          providerOverrideId: provider.id,
+          project: {
+            id: current.id,
+            name: current.name,
+            memory: current.memory,
+            recentChapters: current.chapters.slice(-5),
+          },
+        }
+        const inputTokens = estimateTokens(requestPayload)
+
+        setAnalysisActivity((activity) => ({
+          ...activity,
+          status: "running",
+          currentTitle: "记忆梳理",
+          currentChapterIndex: 0,
+          chapterStartedAt: startedAt,
+          inputTokens: activity.inputTokens + inputTokens,
+          agents: upsertAgentStatus(activity.agents, {
+            id: "memoryCompact",
+            label: "记忆梳理 Agent",
+            description:
+              source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
+            status: "running",
+            startedAt,
+            finishedAt: 0,
+            elapsedMs: 0,
+            detail: "去重、压缩和校准长期记忆",
+            providerId: provider.id,
+            providerText: getProviderText(provider.id, settings.providers),
+            retryNextAt: 0,
+            retryProviderId: "",
+            retryProviderName: "",
+          }),
+          logName: "memory-compact.json",
+        }))
+
+        try {
+          const response = await fetch("/api/ai", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(requestPayload),
+          })
+          const data = (await response.json()) as AiResponse & AiErrorResponse
+          if (!response.ok || data.mode !== "memoryCompact" || !data.memory) {
+            throw new Error(data.error || "记忆梳理失败")
+          }
+
+          const outputTokens = estimateTokens(data)
+          const memory = createCompactedMemory(current.memory, data.memory)
+          const compactSummary = formatMemoryCountChanges(
+            current.memory,
+            memory
+          )
+          finishCompactRun(compactRunId, "done", compactSummary)
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            outputTokens: activity.outputTokens + outputTokens,
+            runStats: addRunStat(
+              activity.runStats,
+              inputTokens + outputTokens,
+              Date.now() - startedAt
+            ),
+            agents: upsertAgentStatus(activity.agents, {
+              id: "memoryCompact",
+              label: "记忆梳理 Agent",
+              description:
+                source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
+              status: "done",
+              startedAt,
+              finishedAt: Date.now(),
+              elapsedMs: Date.now() - startedAt,
+              detail: compactSummary,
+              providerId: provider.id,
+              providerText: getProviderText(provider.id, settings.providers),
+              retryNextAt: 0,
+              retryProviderId: "",
+              retryProviderName: "",
+            }),
+            lastHighlights: collectMemoryHighlights(memory),
+            logName: "memory-compact.json",
+          }))
+
+          const saved = await saveProject({ ...current, memory }, false)
+          recordModelStats(
+            [provider.id],
+            "done",
+            Date.now() - startedAt,
+            compactSummary
+          )
+          toast.success(
+            source === "auto"
+              ? `已自动梳理记忆：${compactSummary}`
+              : `记忆梳理完成：${compactSummary}`
+          )
+          return saved
+        } catch (error) {
+          lastMessage = error instanceof Error ? error.message : "记忆梳理失败"
+          recordModelStats(
+            [provider.id],
+            "error",
+            Date.now() - startedAt,
+            lastMessage
+          )
+
+          const nextProvider = providers[index + 1]
+          if (!nextProvider) {
+            break
+          }
+
+          const nextRetryAt = Date.now() + retryDelayMs
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            agents: upsertAgentStatus(activity.agents, {
+              id: "memoryCompact",
+              label: "记忆梳理 Agent",
+              description:
+                source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
+              status: "error",
+              startedAt,
+              finishedAt: Date.now(),
+              elapsedMs: Date.now() - startedAt,
+              detail: lastMessage,
+              providerId: provider.id,
+              providerText: getProviderText(provider.id, settings.providers),
+              retryNextAt: nextRetryAt,
+              retryProviderId: nextProvider.id,
+              retryProviderName: getProviderName(nextProvider),
+              retryAttempt: index + 2,
+              retryMax: providers.length,
+            }),
+          }))
+          toast.error(
+            `${lastMessage}，${Math.ceil(retryDelayMs / 1000)} 秒后重试`
+          )
+          await waitAgentRetry("memoryCompact", nextRetryAt)
+        }
       }
 
-      const outputTokens = estimateTokens(data)
-      finishCompactRun(compactRunId, "done", "记忆梳理完成")
-      setAnalysisActivity((activity) => ({
-        ...activity,
-        outputTokens: activity.outputTokens + outputTokens,
-        runStats: addRunStat(
-          activity.runStats,
-          inputTokens + outputTokens,
-          Date.now() - startedAt
-        ),
-        agents: upsertAgentStatus(activity.agents, {
-          id: "memoryCompact",
-          label: "记忆梳理 Agent",
-          description:
-            source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
-          status: "done",
-          startedAt,
-          finishedAt: Date.now(),
-          elapsedMs: Date.now() - startedAt,
-          detail: "已整理项目记忆",
-        }),
-        lastHighlights: collectMemoryHighlights(data.memory),
-        logName: "memory-compact.json",
-      }))
-
-      const memory = mergeMemory(current.memory, {
-        ...data.memory,
-        analyzedChapterIds: current.memory.analyzedChapterIds,
-      })
-      const saved = await saveProject({ ...current, memory }, false)
-      toast.success(source === "auto" ? "已自动梳理记忆" : "记忆梳理完成")
-      return saved
-    } catch (error) {
-      finishCompactRun(
-        compactRunId,
-        "error",
-        error instanceof Error ? error.message : "记忆梳理失败"
-      )
+      finishCompactRun(compactRunId, "error", lastMessage)
       setAnalysisActivity((activity) => ({
         ...activity,
         agents: upsertAgentStatus(activity.agents, {
@@ -1929,16 +2501,22 @@ export function NovelWorkbench() {
           description:
             source === "auto" ? "按间隔自动整理" : "手动整理当前记忆",
           status: "error",
-          startedAt,
+          startedAt: Date.now(),
           finishedAt: Date.now(),
-          elapsedMs: Date.now() - startedAt,
-          detail: error instanceof Error ? error.message : "记忆梳理失败",
+          elapsedMs: 0,
+          detail: lastMessage,
+          providerId: "",
+          retryNextAt: 0,
+          retryProviderId: "",
+          retryProviderName: "",
         }),
       }))
-      toast.error(error instanceof Error ? error.message : "记忆梳理失败")
+      toast.error(lastMessage)
       return current
     } finally {
       setIsCompacting(false)
+      const { memoryCompact: _finished, ...rest } = agentRetryNowRef.current
+      agentRetryNowRef.current = rest
     }
   }
 
@@ -1949,7 +2527,9 @@ export function NovelWorkbench() {
     const nextStopping = !shouldStopAnalyzeRef.current
     shouldStopAnalyzeRef.current = nextStopping
     if (nextStopping) {
-      retryNowRef.current?.()
+      Object.values(agentRetryNowRef.current).forEach((retryNow) =>
+        retryNow?.()
+      )
     }
     setIsAnalyzeStopping(nextStopping)
     setAnalysisActivity((activity) => ({
@@ -2219,7 +2799,7 @@ export function NovelWorkbench() {
   }
 
   function handleBack() {
-    if (mainTab === "settings") {
+    if (mainTab === "settings" || mainTab === "analysis") {
       setMainTab("ai")
       return
     }
@@ -2242,6 +2822,60 @@ export function NovelWorkbench() {
   function updateSettings(next: AppSettings) {
     setSettings(next)
     saveSettingsLater(next)
+  }
+
+  function recordModelStats(
+    providerIds: string[],
+    status: "done" | "error",
+    elapsedMs: number,
+    message: string
+  ) {
+    const activeProviderIds = providerIds.filter((providerId) =>
+      settings.providers.some((provider) => provider.id === providerId)
+    )
+    if (activeProviderIds.length === 0) {
+      return
+    }
+
+    void fetch("/api/model-stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerIds: activeProviderIds,
+        providers: settings.providers.map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+          model: provider.model,
+        })),
+        status,
+        elapsedMs,
+        message,
+      }),
+    })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error("model stats save failed")
+        }
+        return response.json() as Promise<Record<string, ModelAnalysisStat>>
+      })
+      .then(setModelStats)
+      .catch(() => undefined)
+  }
+
+  function pruneModelStats(providerIds: string[]) {
+    void fetch("/api/model-stats", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerIds }),
+    })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error("model stats prune failed")
+        }
+        return response.json() as Promise<Record<string, ModelAnalysisStat>>
+      })
+      .then(setModelStats)
+      .catch(() => undefined)
   }
 
   function updateWebDAVSyncState(syncState: WebDAVSyncState) {
@@ -2425,7 +3059,7 @@ export function NovelWorkbench() {
 
         {project ? (
           <div className="flex min-w-0 items-center gap-2">
-            {mainTab === "settings" ? null : (
+            {mainTab === "settings" || mainTab === "analysis" ? null : (
               <div className="flex items-center gap-1">
                 <Button
                   variant={panelVisibility.chapters ? "secondary" : "ghost"}
@@ -2464,7 +3098,26 @@ export function NovelWorkbench() {
                 </Button>
               </div>
             )}
-            {mainTab === "settings" ? null : (
+            {mainTab === "settings" || mainTab === "analysis" ? (
+              <>
+                <Button
+                  variant={mainTab === "analysis" ? "secondary" : "outline"}
+                  disabled={mainTab === "analysis"}
+                  onClick={() => setMainTab("analysis")}
+                >
+                  <BotIcon data-icon="inline-start" />
+                  分析
+                </Button>
+                <Button
+                  variant={mainTab === "settings" ? "secondary" : "outline"}
+                  disabled={mainTab === "settings"}
+                  onClick={() => setMainTab("settings")}
+                >
+                  <SettingsIcon data-icon="inline-start" />
+                  设置
+                </Button>
+              </>
+            ) : (
               <>
                 <Tabs
                   value={mainTab}
@@ -2494,6 +3147,13 @@ export function NovelWorkbench() {
                 <Button variant="outline" onClick={exportTxt}>
                   <DownloadIcon data-icon="inline-start" />
                   导出
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => setMainTab("analysis")}
+                >
+                  <BotIcon data-icon="inline-start" />
+                  分析
                 </Button>
                 <Button
                   variant="outline"
@@ -2545,8 +3205,16 @@ export function NovelWorkbench() {
           isSaving={isSavingSettings}
           onTabChange={setSettingsTab}
           onChange={updateSettings}
+          onRecordModelStats={recordModelStats}
+          onPruneModelStats={pruneModelStats}
           onWebDAVSyncChange={updateWebDAVSyncState}
           onSave={() => void saveSettings()}
+        />
+      ) : mainTab === "analysis" ? (
+        <AnalysisPanel
+          activity={analysisActivity}
+          modelStats={modelStats}
+          providers={settings.providers}
         />
       ) : (
         <ResizablePanelGroup
@@ -2621,11 +3289,11 @@ export function NovelWorkbench() {
                 analysisProgress={analysisProgress}
                 analysisActivity={analysisActivity}
                 analysisError={analysisError}
+                modelStats={modelStats}
                 canContinue={hasAnalyzedChapters}
                 onAnalyze={() => void analyzeChapters()}
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
-                onRetryAnalyzeNow={retryAnalyzeNow}
                 onCompactMemory={() => void compactMemoryManually()}
                 providers={settings.providers}
                 sceneProviderIds={settings.sceneProviderIds}
@@ -2948,42 +3616,36 @@ function createChapterRun(
 }
 
 function getAnalyzeAttemptProviderLabel(
+  providerIds: string[],
+  providers: AiProvider[]
+) {
+  const providerNames = providerIds.map((providerId) => {
+    const provider = providers.find((item) => item.id === providerId)
+    return provider ? getProviderName(provider) : providerId
+  })
+  const uniqueProviderNames = Array.from(new Set(providerNames))
+
+  return uniqueProviderNames.length > 0
+    ? uniqueProviderNames.join(" / ")
+    : "按当前绑定"
+}
+
+function getAnalyzeAttemptProviderIds(
   providerOverrideId: string | undefined,
   agentIds: ChapterAgentKey[] | undefined,
   sceneProviderIds: Record<SceneKey, string>,
   providers: AiProvider[]
 ) {
   if (providerOverrideId) {
-    return (
-      getProviderName(
-        providers.find((provider) => provider.id === providerOverrideId) ?? {
-          id: providerOverrideId,
-          name: providerOverrideId,
-          apiKey: "",
-          baseUrl: "",
-          model: "",
-          enabled: true,
-        }
-      ) || providerOverrideId
-    )
+    return [providerOverrideId]
   }
-
   const targetAgentIds =
     agentIds && agentIds.length > 0 ? agentIds : chapterAgentKeys
-  const providerNames = targetAgentIds
+  const providerIds = targetAgentIds
     .map((agentId) => getAgentProviderId(agentId, sceneProviderIds, providers))
-    .map((providerId) =>
-      providers.find((provider) => provider.id === providerId)
-    )
-    .filter(Boolean)
-    .map((provider) => getProviderName(provider as AiProvider))
-  const uniqueProviderNames = Array.from(new Set(providerNames))
+    .filter((providerId): providerId is string => Boolean(providerId))
 
-  if (uniqueProviderNames.length === 0) {
-    return "按当前绑定"
-  }
-
-  return uniqueProviderNames.join(" / ")
+  return Array.from(new Set(providerIds))
 }
 
 function cleanChapterError(
@@ -3135,6 +3797,10 @@ function isChapterAgentKey(value: string): value is ChapterAgentKey {
   return chapterAgentKeys.includes(value as ChapterAgentKey)
 }
 
+function isRetryableAgentKey(value: string): value is RetryableAgentKey {
+  return value === "memoryCompact" || isChapterAgentKey(value)
+}
+
 function getAgentSceneKey(agentId: ChapterAgentKey): SceneKey {
   if (agentId === "plot") {
     return "plotAnalyze"
@@ -3156,67 +3822,47 @@ function getProviderName(provider: AiProvider) {
   return provider.name || provider.model || provider.id
 }
 
+function getProviderText(
+  providerId: string | undefined,
+  providers: AiProvider[]
+) {
+  const provider = providers.find((item) => item.id === providerId)
+  return (
+    provider?.model || (provider ? getProviderName(provider) : providerId) || ""
+  )
+}
+
+function getAgentProviderText(
+  agentId: ChapterAgentKey,
+  sceneProviderIds: Record<SceneKey, string>,
+  providers: AiProvider[],
+  providerOverrideId?: string
+) {
+  return getProviderText(
+    getAgentProviderId(
+      agentId,
+      sceneProviderIds,
+      providers,
+      providerOverrideId
+    ),
+    providers
+  )
+}
+
 function getAgentProviderId(
   agentId: ChapterAgentKey,
   sceneProviderIds: Record<SceneKey, string>,
-  providers: AiProvider[]
+  providers: AiProvider[],
+  providerOverrideId?: string
 ) {
+  if (providerOverrideId) {
+    return providerOverrideId
+  }
+
   const providerId = sceneProviderIds[getAgentSceneKey(agentId)]
   return providers.some((provider) => provider.id === providerId)
     ? providerId
-    : providers[0]?.id
-}
-
-function getErrorRetryProvider(
-  agents: AnalysisAgentStatus[],
-  sceneProviderIds: Record<SceneKey, string>,
-  providers: AiProvider[]
-) {
-  const failedProviderIds = getFailedAgentIds(agents)
-    .map((agentId) => getAgentProviderId(agentId, sceneProviderIds, providers))
-    .filter(Boolean)
-  const uniqueProviderIds = Array.from(new Set(failedProviderIds))
-
-  if (uniqueProviderIds.length === 1) {
-    return {
-      providerId: uniqueProviderIds[0],
-      useCurrentBindings: false,
-    }
-  }
-
-  return {
-    providerId: providers[0]?.id,
-    useCurrentBindings: uniqueProviderIds.length > 1,
-  }
-}
-
-function getNextAutoRetryProviderId(
-  agents: AnalysisAgentStatus[],
-  sceneProviderIds: Record<SceneKey, string>,
-  providers: AiProvider[],
-  currentProviderId?: string
-) {
-  if (providers.length <= 1) {
-    return undefined
-  }
-
-  const failedProviderId =
-    currentProviderId ??
-    getFailedAgentIds(agents)
-      .map((agentId) =>
-        getAgentProviderId(agentId, sceneProviderIds, providers)
-      )
-      .find(Boolean)
-  const currentIndex = providers.findIndex(
-    (provider) => provider.id === failedProviderId
-  )
-  const nextIndex = currentIndex >= 0 ? currentIndex + 1 : 0
-
-  return providers[nextIndex % providers.length]?.id
-}
-
-function getAnalyzeRetryLimit(providers: AiProvider[]) {
-  return Math.max(maxAnalyzeRetries, Math.max(0, providers.length - 1))
+    : (providers[0]?.id ?? "")
 }
 
 function getFailedAgentIds(agents: AnalysisAgentStatus[]) {
@@ -3225,9 +3871,47 @@ function getFailedAgentIds(agents: AnalysisAgentStatus[]) {
     .map((agent) => agent.id as ChapterAgentKey)
 }
 
+function getAvailableProviders(providers: AiProvider[]) {
+  return providers.filter((provider) => provider.enabled)
+}
+
+function getOrderedProviders(providerId: string, providers: AiProvider[]) {
+  const availableProviders = getAvailableProviders(providers)
+  const currentIndex = availableProviders.findIndex(
+    (provider) => provider.id === providerId
+  )
+  if (currentIndex < 0) {
+    return availableProviders
+  }
+
+  return [
+    ...availableProviders.slice(currentIndex),
+    ...availableProviders.slice(0, currentIndex),
+  ]
+}
+
+function getAgentLabel(agentId: ChapterAgentKey) {
+  if (agentId === "plot") {
+    return "剧情 Agent"
+  }
+  if (agentId === "timeline") {
+    return "时间线 Agent"
+  }
+  if (agentId === "characters") {
+    return "角色 Agent"
+  }
+  if (agentId === "setting") {
+    return "设定 Agent"
+  }
+
+  return "风格 Agent"
+}
+
 function markAgentsRetrying(
   agents: AnalysisAgentStatus[],
-  agentIds: ChapterAgentKey[]
+  agentIds: ChapterAgentKey[],
+  providerId?: string,
+  providerText?: string
 ) {
   const retryIds = new Set(agentIds)
 
@@ -3240,6 +3924,11 @@ function markAgentsRetrying(
           finishedAt: 0,
           elapsedMs: 0,
           detail: "重试中",
+          providerId: providerId || agent.providerId,
+          providerText: providerText || agent.providerText,
+          retryNextAt: 0,
+          retryProviderId: "",
+          retryProviderName: "",
         }
       : agent
   )
@@ -3270,6 +3959,38 @@ function formatDuration(ms: number) {
   const minutes = Math.floor(seconds / 60)
   const rest = seconds % 60
   return `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
+}
+
+function createCompactedMemory(current: Memory, incoming: Memory): Memory {
+  return mergeMemory(createEmptyMemory(), {
+    ...incoming,
+    analyzedChapterIds: current.analyzedChapterIds,
+  })
+}
+
+function formatMemoryCountChanges(before: Memory, after: Memory) {
+  const groups: Array<[string, keyof Memory]> = [
+    ["大纲", "outline"],
+    ["角色", "characters"],
+    ["风格", "style"],
+    ["时间线", "timeline"],
+    ["伏笔", "unresolved"],
+    ["金手指", "goldenFinger"],
+    ["世界观", "worldbuilding"],
+    ["约束", "constraints"],
+  ]
+  const changes = groups
+    .map(([label, key]) => {
+      const beforeCount = Array.isArray(before[key]) ? before[key].length : 0
+      const afterCount = Array.isArray(after[key]) ? after[key].length : 0
+
+      return beforeCount === afterCount
+        ? ""
+        : `${label} ${beforeCount} -> ${afterCount}`
+    })
+    .filter(Boolean)
+
+  return changes.length > 0 ? changes.join("；") : "数量无变化，已去重压缩内容"
 }
 
 function collectMemoryHighlights(memory?: Memory) {
@@ -3689,11 +4410,11 @@ function AiPanel({
   analysisProgress,
   analysisActivity,
   analysisError,
+  modelStats,
   canContinue,
   onAnalyze,
   onPauseAnalyze,
   onContinue,
-  onRetryAnalyzeNow,
   onCompactMemory,
   providers,
   sceneProviderIds,
@@ -3712,11 +4433,11 @@ function AiPanel({
   analysisProgress: { done: number; total: number }
   analysisActivity: AnalysisActivity
   analysisError: AnalysisError | null
+  modelStats: Record<string, ModelAnalysisStat>
   canContinue: boolean
   onAnalyze: () => void
   onPauseAnalyze: () => void
   onContinue: () => void
-  onRetryAnalyzeNow: (providerId?: string) => void
   onCompactMemory: () => void
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
@@ -4254,8 +4975,8 @@ function AiPanel({
               progress={analysisProgress}
               activity={analysisActivity}
               error={analysisError}
+              modelStats={modelStats}
               pendingCount={pendingChapters.length}
-              onRetryNow={onRetryAnalyzeNow}
               providers={providers}
               sceneProviderIds={sceneProviderIds}
               onRetryAgent={onRetryAgent}
@@ -4278,8 +4999,8 @@ function AiRunPanel({
   progress,
   activity,
   error,
+  modelStats,
   pendingCount,
-  onRetryNow,
   providers,
   sceneProviderIds,
   onRetryAgent,
@@ -4294,8 +5015,8 @@ function AiRunPanel({
   progress: { done: number; total: number }
   activity: AnalysisActivity
   error: AnalysisError | null
+  modelStats: Record<string, ModelAnalysisStat>
   pendingCount: number
-  onRetryNow: (providerId?: string) => void
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
@@ -4326,22 +5047,12 @@ function AiRunPanel({
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
     : `已分析 ${project.memory.analyzedChapterIds.length} 章`
-  const retrySeconds =
-    error?.nextRetryAt && error.nextRetryAt > now
-      ? Math.ceil((error.nextRetryAt - now) / 1000)
-      : 0
   const averageTokens = activity.runStats.count
     ? Math.round(activity.runStats.totalTokens / activity.runStats.count)
     : 0
   const averageMs = activity.runStats.count
     ? Math.round(activity.runStats.totalMs / activity.runStats.count)
     : 0
-  const errorRetryProvider = getErrorRetryProvider(
-    activity.agents,
-    sceneProviderIds,
-    providers
-  )
-
   useEffect(() => {
     if (!active) {
       return
@@ -4443,6 +5154,7 @@ function AiRunPanel({
 
           <AgentProgressList
             agents={activity.agents}
+            modelStats={modelStats}
             now={now}
             providers={providers}
             sceneProviderIds={sceneProviderIds}
@@ -4457,14 +5169,7 @@ function AiRunPanel({
             syncState={webDAVEnabled ? syncState : undefined}
           />
 
-          <AnalysisErrorPanel
-            error={error}
-            retrySeconds={retrySeconds}
-            providers={providers}
-            defaultProviderId={errorRetryProvider.providerId}
-            useCurrentBindings={errorRetryProvider.useCurrentBindings}
-            onRetryNow={onRetryNow}
-          />
+          <AnalysisErrorPanel error={error} />
         </div>
       </CardContent>
     </Card>
@@ -4751,40 +5456,10 @@ function formatChapterPreview(chapters: NovelProject["chapters"]) {
   return chapters.length > 3 ? `${preview} ...` : preview
 }
 
-function AnalysisErrorPanel({
-  error,
-  retrySeconds,
-  providers,
-  defaultProviderId,
-  useCurrentBindings,
-  onRetryNow,
-}: {
-  error: AnalysisError | null
-  retrySeconds: number
-  providers: AiProvider[]
-  defaultProviderId?: string
-  useCurrentBindings: boolean
-  onRetryNow: (providerId?: string) => void
-}) {
-  const defaultValue: RetryProviderValue =
-    useCurrentBindings && providers.length > 1
-      ? currentSceneProviderValue
-      : (defaultProviderId ?? providers[0]?.id ?? currentSceneProviderValue)
-  const [selectedProviderId, setSelectedProviderId] =
-    useState<RetryProviderValue>(defaultValue)
-
-  useEffect(() => {
-    setSelectedProviderId(defaultValue)
-  }, [defaultValue, error?.chapterLabel, error?.retryCount])
-
+function AnalysisErrorPanel({ error }: { error: AnalysisError | null }) {
   if (!error) {
     return null
   }
-
-  const retryProviderId =
-    selectedProviderId === currentSceneProviderValue
-      ? undefined
-      : selectedProviderId
 
   return (
     <Alert variant={error.skipped ? "default" : "destructive"}>
@@ -4797,60 +5472,6 @@ function AnalysisErrorPanel({
         <span>
           {error.chapterLabel}：{error.message}
         </span>
-        {!error.skipped ? (
-          <span className="flex flex-wrap items-center justify-between gap-3">
-            <span>
-              {retrySeconds > 0
-                ? `${retrySeconds} 秒后自动重试`
-                : "正在准备重试"}
-              {error.autoRetryProviderName
-                ? ` · 自动使用 ${error.autoRetryProviderName}`
-                : ""}
-            </span>
-            <span className="flex items-center gap-2">
-              {providers.length > 1 ? (
-                <Select
-                  value={selectedProviderId}
-                  onValueChange={(providerId) => {
-                    if (typeof providerId === "string") {
-                      setSelectedProviderId(providerId)
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm" className="w-40">
-                    <SelectValue placeholder="选择模型" />
-                  </SelectTrigger>
-                  <SelectContent
-                    side="top"
-                    align="end"
-                    className="max-w-80 min-w-56"
-                  >
-                    <SelectGroup>
-                      {useCurrentBindings ? (
-                        <SelectItem value={currentSceneProviderValue}>
-                          按当前绑定
-                        </SelectItem>
-                      ) : null}
-                      {providers.map((provider) => (
-                        <SelectItem key={provider.id} value={provider.id}>
-                          {getProviderName(provider)}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onRetryNow(retryProviderId)}
-              >
-                <BotIcon data-icon="inline-start" />
-                立即重试
-              </Button>
-            </span>
-          </span>
-        ) : null}
       </AlertDescription>
     </Alert>
   )
@@ -4869,6 +5490,10 @@ function ChapterRunSummary({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const stats = getChapterRunStats(chapters)
+  const visibleChapters = chapters.filter(
+    (chapter) => chapter.status !== "pending"
+  )
+  const visibleStats = getChapterRunStats(visibleChapters)
   const activityKey = [
     chapters
       .map((chapter) =>
@@ -4920,11 +5545,11 @@ function ChapterRunSummary({
           )}
         >
           <div className="mb-3 grid grid-cols-5 gap-1.5">
-            <MetricItem label="成功" value={String(stats.done)} />
-            <MetricItem label="失败" value={String(stats.failed)} />
-            <MetricItem label="运行" value={String(stats.running)} />
+            <MetricItem label="成功" value={String(visibleStats.done)} />
+            <MetricItem label="失败" value={String(visibleStats.failed)} />
+            <MetricItem label="运行" value={String(visibleStats.running)} />
             <MetricItem label="梳理" value={String(compactions.length)} />
-            <MetricItem label="总数" value={String(stats.total)} />
+            <MetricItem label="总数" value={String(visibleStats.total)} />
           </div>
           <ScrollArea className="max-h-96">
             <div className="flex flex-col gap-2 pr-2">
@@ -4968,7 +5593,12 @@ function ChapterRunSummary({
                   </div>
                 </div>
               ) : null}
-              {chapters.map((chapter) => {
+              {visibleChapters.length === 0 ? (
+                <div className="rounded-md border bg-background p-3 text-xs text-muted-foreground">
+                  暂无已处理章节
+                </div>
+              ) : null}
+              {visibleChapters.map((chapter) => {
                 const expandable =
                   chapter.status === "error" ||
                   chapter.status === "skipped" ||
@@ -5066,6 +5696,7 @@ function ChapterRunSummary({
 
 function AgentProgressList({
   agents,
+  modelStats,
   now,
   providers,
   sceneProviderIds,
@@ -5075,6 +5706,7 @@ function AgentProgressList({
   syncState,
 }: {
   agents: AnalysisAgentStatus[]
+  modelStats: Record<string, ModelAnalysisStat>
   now: number
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
@@ -5118,21 +5750,38 @@ function AgentProgressList({
           : agent.elapsedMs
             ? formatDuration(agent.elapsedMs)
             : "--"
-        const chapterAgentId =
-          running && isChapterAgentKey(agent.id) ? agent.id : undefined
-        const workingProvider = chapterAgentId
-          ? providers.find(
-              (provider) =>
-                provider.id ===
-                getAgentProviderId(chapterAgentId, sceneProviderIds, providers)
-            )
+        const chapterAgentId = isChapterAgentKey(agent.id)
+          ? agent.id
           : undefined
-        const workingModelName =
-          workingProvider?.model ||
-          (workingProvider ? getProviderName(workingProvider) : "")
-        const workingText = workingModelName
-          ? `${workingModelName} 模型工作中...`
-          : "AI 模型工作中..."
+        const providerText =
+          agent.providerText ||
+          (chapterAgentId
+            ? getAgentProviderText(chapterAgentId, sceneProviderIds, providers)
+            : "")
+        const providerStatusText = providerText
+          ? `${providerText} 模型${
+              running
+                ? "工作中..."
+                : agent.status === "error"
+                  ? "处理失败"
+                  : "已完成"
+            }`
+          : running
+            ? "AI 模型工作中..."
+            : ""
+        const detailText =
+          running || !providerStatusText
+            ? providerStatusText || agent.detail || agent.description
+            : agent.detail || agent.description
+        const progressPercent = getAgentProgressPercent(agent, now, modelStats)
+        const estimatedMs = getAgentEstimatedMs(agent, modelStats)
+        const progressTitle = running
+          ? `已用 ${elapsed} / 预计 ${formatDuration(estimatedMs)}`
+          : agent.status === "done"
+            ? "已完成"
+            : agent.status === "error"
+              ? "已失败"
+              : "待运行"
 
         return (
           <div
@@ -5150,16 +5799,18 @@ function AgentProgressList({
                 <div
                   className={cn(
                     "truncate text-xs text-muted-foreground",
-                    running ? "sm:hidden" : ""
+                    running && providerStatusText ? "sm:hidden" : ""
                   )}
                 >
-                  {running ? workingText : agent.detail || agent.description}
+                  {detailText}
                 </div>
               </div>
-              {running ? (
+              {providerStatusText ? (
                 <div className="pointer-events-none absolute inset-x-24 top-1/2 hidden -translate-y-1/2 items-center justify-center gap-1 text-xs text-muted-foreground sm:flex">
-                  <Loader2Icon className="size-3 shrink-0 motion-safe:animate-spin" />
-                  <span className="truncate">{workingText}</span>
+                  {running ? (
+                    <Loader2Icon className="size-3 shrink-0 motion-safe:animate-spin" />
+                  ) : null}
+                  <span className="truncate">{providerStatusText}</span>
                 </div>
               ) : null}
               <div className="flex shrink-0 items-center gap-2">
@@ -5190,25 +5841,28 @@ function AgentProgressList({
                     </span>
                   ) : null}
                 </span>
-                {agent.status === "error" && isChapterAgentKey(agent.id) ? (
+                {agent.status === "error" && isRetryableAgentKey(agent.id) ? (
                   <AgentRetryControl
                     agentId={agent.id}
-                    providers={providers}
-                    defaultProviderId={getAgentProviderId(
-                      agent.id,
-                      sceneProviderIds,
-                      providers
-                    )}
+                    agent={agent}
+                    now={now}
                     onRetryAgent={onRetryAgent}
                   />
                 ) : null}
               </div>
             </div>
-            {running ? (
-              <div className="h-1 overflow-hidden bg-muted">
-                <div className="h-full w-1/2 bg-primary motion-safe:animate-pulse" />
-              </div>
-            ) : null}
+            <div
+              className="h-1 overflow-hidden bg-muted/70"
+              title={progressTitle}
+            >
+              <div
+                className={cn(
+                  "h-full rounded-r-full transition-[width] duration-1000 ease-linear",
+                  agent.status === "error" ? "bg-destructive" : "bg-primary"
+                )}
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
           </div>
         )
       })}
@@ -5260,62 +5914,42 @@ function AgentProgressList({
 
 function AgentRetryControl({
   agentId,
-  providers,
-  defaultProviderId,
+  agent,
+  now,
   onRetryAgent,
 }: {
   agentId: string
-  providers: AiProvider[]
-  defaultProviderId?: string
+  agent: AnalysisAgentStatus
+  now: number
   onRetryAgent: (agentId: string, providerId?: string) => void
 }) {
-  const [selectedProviderId, setSelectedProviderId] = useState(
-    defaultProviderId ?? providers[0]?.id ?? ""
-  )
-
-  useEffect(() => {
-    setSelectedProviderId(defaultProviderId ?? providers[0]?.id ?? "")
-  }, [defaultProviderId, providers])
-
-  if (providers.length <= 1) {
-    return (
-      <Button variant="outline" size="sm" onClick={() => onRetryAgent(agentId)}>
-        <BotIcon data-icon="inline-start" />
-        重试
-      </Button>
-    )
-  }
+  const retrySeconds =
+    agent.retryNextAt && agent.retryNextAt > now
+      ? Math.ceil((agent.retryNextAt - now) / 1000)
+      : 0
+  const retryProviderId = agent.retryProviderId || undefined
 
   return (
-    <span className="flex items-center gap-2">
-      <Select
-        value={selectedProviderId}
-        onValueChange={(providerId) => {
-          if (typeof providerId === "string") {
-            setSelectedProviderId(providerId)
-          }
-        }}
-      >
-        <SelectTrigger size="sm" className="w-40">
-          <SelectValue placeholder="选择模型" />
-        </SelectTrigger>
-        <SelectContent side="top" align="end" className="max-w-80 min-w-56">
-          <SelectGroup>
-            {providers.map((provider) => (
-              <SelectItem key={provider.id} value={provider.id}>
-                {getProviderName(provider)}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+    <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+      {agent.retryNextAt ? (
+        <span className="whitespace-nowrap">
+          {retrySeconds > 0 ? `${retrySeconds} 秒后重试` : "准备重试"}
+          {agent.retryProviderName ? ` · ${agent.retryProviderName}` : ""}
+          {agent.retryAttempt && agent.retryMax
+            ? ` · ${agent.retryAttempt}/${agent.retryMax}`
+            : ""}
+        </span>
+      ) : (
+        <span className="whitespace-nowrap">模型已全部尝试</span>
+      )}
       <Button
         variant="outline"
         size="sm"
-        onClick={() => onRetryAgent(agentId, selectedProviderId)}
+        disabled={!agent.retryNextAt}
+        onClick={() => onRetryAgent(agentId, retryProviderId)}
       >
         <BotIcon data-icon="inline-start" />
-        重试
+        立即重试
       </Button>
     </span>
   )
@@ -5453,6 +6087,110 @@ function getChapterRunStats(chapters: AnalysisChapterRun[]) {
   }
 }
 
+function getModelStats(
+  modelStats: Record<string, ModelAnalysisStat>,
+  providers: AiProvider[]
+): ModelStat[] {
+  return providers
+    .map((provider) => {
+      const stat = modelStats[provider.id]
+      const completed = (stat?.success ?? 0) + (stat?.failed ?? 0)
+
+      return {
+        providerId: provider.id,
+        name: getProviderName(provider),
+        model: provider.model,
+        enabled: provider.enabled,
+        total: stat?.total ?? 0,
+        success: stat?.success ?? 0,
+        failed: stat?.failed ?? 0,
+        running: 0,
+        totalMs: stat?.totalMs ?? 0,
+        averageMs: stat?.total ? Math.round(stat.totalMs / stat.total) : 0,
+        successRate: completed
+          ? Math.round(((stat?.success ?? 0) / completed) * 100)
+          : 0,
+        failureRate: completed
+          ? Math.round(((stat?.failed ?? 0) / completed) * 100)
+          : 0,
+        failures: [...(stat?.failures ?? [])].sort((a, b) => b.count - a.count),
+      }
+    })
+    .filter((stat) => stat.total > 0)
+    .sort(
+      (a, b) =>
+        b.successRate - a.successRate ||
+        b.success - a.success ||
+        b.total - a.total ||
+        a.averageMs - b.averageMs
+    )
+}
+
+function getFailureStats(modelStats: ModelStat[]) {
+  const map = new Map<
+    string,
+    { reason: string; count: number; models: Set<string> }
+  >()
+
+  for (const model of modelStats) {
+    for (const failure of model.failures) {
+      const item = map.get(failure.reason) ?? {
+        reason: failure.reason,
+        count: 0,
+        models: new Set<string>(),
+      }
+      item.count += failure.count
+      item.models.add(model.name)
+      map.set(failure.reason, item)
+    }
+  }
+
+  return Array.from(map.values())
+    .map((item) => ({
+      reason: item.reason,
+      count: item.count,
+      models: Array.from(item.models),
+    }))
+    .sort((a, b) => b.count - a.count)
+}
+
+const defaultAgentEstimatedMs = 45_000
+
+function getAgentEstimatedMs(
+  agent: AnalysisAgentStatus,
+  modelStats: Record<string, ModelAnalysisStat>
+) {
+  const stat = agent.providerId ? modelStats[agent.providerId] : undefined
+
+  if (stat?.total && stat.totalMs > 0) {
+    return Math.max(1000, Math.round(stat.totalMs / stat.total))
+  }
+
+  return defaultAgentEstimatedMs
+}
+
+function getAgentProgressPercent(
+  agent: AnalysisAgentStatus,
+  now: number,
+  modelStats: Record<string, ModelAnalysisStat>
+) {
+  if (agent.status === "done" || agent.status === "error") {
+    return 100
+  }
+  if (agent.status !== "running") {
+    return 0
+  }
+
+  const elapsedMs = Math.max(0, now - (agent.startedAt || now))
+  const estimatedMs = getAgentEstimatedMs(agent, modelStats)
+
+  return Math.min(99, Math.max(2, Math.round((elapsedMs / estimatedMs) * 100)))
+}
+
+function formatPercent(value: number) {
+  return `${Math.max(0, Math.min(100, Math.round(value)))}%`
+}
+
 function getChapterRunStatusLabel(status: AnalysisChapterRun["status"]) {
   if (status === "pending") {
     return "待处理"
@@ -5505,6 +6243,255 @@ function MetricItem({ label, value }: { label: string; value: string }) {
     <div className="min-w-0 rounded-md border p-2">
       <div className="truncate text-[11px] text-muted-foreground">{label}</div>
       <div className="mt-1 truncate text-xs font-medium">{value}</div>
+    </div>
+  )
+}
+
+function AnalysisPanel({
+  activity,
+  modelStats,
+  providers,
+}: {
+  activity: AnalysisActivity
+  modelStats: Record<string, ModelAnalysisStat>
+  providers: AiProvider[]
+}) {
+  const [tab, setTab] = useState("models")
+  const stats = useMemo(
+    () => getModelStats(modelStats, providers),
+    [modelStats, providers]
+  )
+  const failureStats = useMemo(() => getFailureStats(stats), [stats])
+  const bestModel = stats[0]
+  const total = stats.reduce((sum, item) => sum + item.total, 0)
+  const success = stats.reduce((sum, item) => sum + item.success, 0)
+  const failed = stats.reduce((sum, item) => sum + item.failed, 0)
+  const averageMs = total
+    ? Math.round(stats.reduce((sum, item) => sum + item.totalMs, 0) / total)
+    : 0
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-medium">模型分析</h2>
+          <p className="truncate text-xs text-muted-foreground">
+            全局累计的模型成功率、耗时和失败原因。
+          </p>
+        </div>
+        <Badge variant={bestModel ? "default" : "secondary"}>
+          {bestModel ? `最佳：${bestModel.name}` : "暂无数据"}
+        </Badge>
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-4">
+        <MetricItem label="总调用" value={String(total)} />
+        <MetricItem label="成功" value={String(success)} />
+        <MetricItem label="失败" value={String(failed)} />
+        <MetricItem
+          label="平均耗时"
+          value={averageMs ? formatDuration(averageMs) : "--"}
+        />
+      </div>
+
+      <Tabs value={tab} onValueChange={setTab} className="min-h-0">
+        <TabsList>
+          <TabsTrigger value="models">模型表现</TabsTrigger>
+          <TabsTrigger value="failures">失败原因</TabsTrigger>
+          <TabsTrigger value="attempts">调用明细</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="models" className="mt-4">
+          {stats.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>暂无模型数据</EmptyTitle>
+                <EmptyDescription>
+                  运行 AI 搜刮、重试或梳理后，这里会显示长期模型表现。
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_22rem]">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">成功率排行</CardTitle>
+                  <CardDescription>
+                    优先看成功率，其次看调用次数和平均耗时。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-3">
+                  {stats.map((model) => (
+                    <ModelStatRow key={model.providerId} model={model} />
+                  ))}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">模型池</CardTitle>
+                  <CardDescription>当前已配置模型</CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-2">
+                  {providers.map((provider) => {
+                    const stat = stats.find(
+                      (item) => item.providerId === provider.id
+                    )
+
+                    return (
+                      <div
+                        key={provider.id}
+                        className="rounded-md border p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="min-w-0 truncate font-medium">
+                            {getProviderName(provider)}
+                          </span>
+                          <Badge
+                            variant={provider.enabled ? "secondary" : "outline"}
+                          >
+                            {provider.enabled ? "启用" : "禁用"}
+                          </Badge>
+                        </div>
+                        <div className="mt-1 truncate text-muted-foreground">
+                          {provider.model || "未填写模型"}
+                        </div>
+                        <div className="mt-2 text-muted-foreground">
+                          {stat
+                            ? `成功率 ${formatPercent(stat.successRate)} · ${stat.total} 次`
+                            : "暂无调用记录"}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </CardContent>
+              </Card>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="failures" className="mt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">失败原因</CardTitle>
+              <CardDescription>
+                按错误信息聚合，方便判断模型是否稳定。
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              {failureStats.length === 0 ? (
+                <div className="rounded-md border p-4 text-sm text-muted-foreground">
+                  暂无失败记录
+                </div>
+              ) : (
+                failureStats.map((failure) => (
+                  <div key={failure.reason} className="rounded-md border p-3">
+                    <div className="flex items-center justify-between gap-3 text-sm">
+                      <span className="min-w-0 truncate font-medium">
+                        {failure.reason}
+                      </span>
+                      <Badge variant="destructive">{failure.count} 次</Badge>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {failure.models.map((model) => (
+                        <Badge key={model} variant="outline">
+                          {model}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="attempts" className="mt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">调用明细</CardTitle>
+              <CardDescription>按章节尝试记录展示。</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ScrollArea className="max-h-[58vh]">
+                <div className="flex flex-col gap-2 pr-3">
+                  {activity.chapters.flatMap((chapter) =>
+                    chapter.attempts.map((attempt, index) => (
+                      <div
+                        key={attempt.id}
+                        className="grid gap-2 rounded-md border p-3 text-xs md:grid-cols-[7rem_minmax(0,1fr)_6rem_6rem]"
+                      >
+                        <div className="font-medium">
+                          第 {chapter.index} 章 · {index + 1}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate">
+                            {attempt.providerLabel}
+                          </div>
+                          <div className="mt-1 truncate text-muted-foreground">
+                            {attempt.message}
+                          </div>
+                        </div>
+                        <Badge
+                          variant={
+                            attempt.status === "error"
+                              ? "destructive"
+                              : "secondary"
+                          }
+                        >
+                          {getAttemptStatusLabel(attempt.status)}
+                        </Badge>
+                        <div className="text-muted-foreground">
+                          {attempt.elapsedMs
+                            ? formatDuration(attempt.elapsedMs)
+                            : "运行中"}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                  {activity.chapters.every(
+                    (chapter) => chapter.attempts.length === 0
+                  ) ? (
+                    <div className="rounded-md border p-4 text-sm text-muted-foreground">
+                      暂无调用明细
+                    </div>
+                  ) : null}
+                </div>
+              </ScrollArea>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </section>
+  )
+}
+
+function ModelStatRow({ model }: { model: ModelStat }) {
+  return (
+    <div className="rounded-md border p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium">{model.name}</div>
+          <div className="truncate text-xs text-muted-foreground">
+            {model.total} 次 · 成功 {model.success} · 失败 {model.failed}
+          </div>
+        </div>
+        <Badge variant={model.failed ? "outline" : "secondary"}>
+          {formatPercent(model.successRate)}
+        </Badge>
+      </div>
+      <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full rounded-full bg-primary"
+          style={{ width: `${Math.max(3, model.successRate)}%` }}
+        />
+      </div>
+      <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+        <span>
+          平均 {model.averageMs ? formatDuration(model.averageMs) : "--"}
+        </span>
+        <span>运行 {model.running}</span>
+        <span>失败率 {formatPercent(model.failureRate)}</span>
+      </div>
     </div>
   )
 }
@@ -6163,6 +7150,8 @@ function SettingsPanel({
   isSaving,
   onTabChange,
   onChange,
+  onRecordModelStats,
+  onPruneModelStats,
   onWebDAVSyncChange,
   onSave,
 }: {
@@ -6171,6 +7160,13 @@ function SettingsPanel({
   isSaving: boolean
   onTabChange: (tab: SettingsTab) => void
   onChange: (settings: AppSettings) => void
+  onRecordModelStats: (
+    providerIds: string[],
+    status: "done" | "error",
+    elapsedMs: number,
+    message: string
+  ) => void
+  onPruneModelStats: (providerIds: string[]) => void
   onWebDAVSyncChange: (syncState: WebDAVSyncState) => void
   onSave: () => void
 }) {
@@ -6179,6 +7175,8 @@ function SettingsPanel({
   )
   const [showProviderKey, setShowProviderKey] = useState(false)
   const [testingProviderId, setTestingProviderId] = useState("")
+  const [draggingProviderId, setDraggingProviderId] = useState("")
+  const [dragOverProviderId, setDragOverProviderId] = useState("")
   const provider =
     settings.providers.find((item) => item.id === editingProviderId) ??
     settings.providers[0]
@@ -6232,6 +7230,27 @@ function SettingsPanel({
         ])
       ) as Record<SceneKey, string>,
     })
+    onPruneModelStats(providers.map((item) => item.id))
+  }
+
+  function moveProvider(fromId: string, toId: string) {
+    if (!fromId || !toId || fromId === toId) {
+      return
+    }
+
+    const fromIndex = settings.providers.findIndex((item) => item.id === fromId)
+    const toIndex = settings.providers.findIndex((item) => item.id === toId)
+    if (fromIndex < 0 || toIndex < 0) {
+      return
+    }
+
+    const providers = [...settings.providers]
+    const [moved] = providers.splice(fromIndex, 1)
+    providers.splice(toIndex, 0, moved)
+    onChange({
+      ...settings,
+      providers,
+    })
   }
 
   async function testProvider(provider: AiProvider) {
@@ -6240,6 +7259,7 @@ function SettingsPanel({
     }
 
     setTestingProviderId(provider.id)
+    const startedAt = Date.now()
     try {
       const response = await fetch("/api/ai/test-provider", {
         method: "POST",
@@ -6253,6 +7273,12 @@ function SettingsPanel({
       } | null
 
       if (response.ok && data?.success) {
+        onRecordModelStats(
+          [provider.id],
+          "done",
+          Date.now() - startedAt,
+          data.message || "模型测试成功"
+        )
         toast.success(data.message || "模型可用")
       } else {
         if (data?.rawResponse) {
@@ -6265,6 +7291,12 @@ function SettingsPanel({
         } else {
           toast.error(message)
         }
+        onRecordModelStats(
+          [provider.id],
+          "error",
+          Date.now() - startedAt,
+          message
+        )
       }
     } catch {
       if (provider.enabled) {
@@ -6273,6 +7305,12 @@ function SettingsPanel({
       } else {
         toast.error("模型测试请求失败")
       }
+      onRecordModelStats(
+        [provider.id],
+        "error",
+        Date.now() - startedAt,
+        "模型测试请求失败"
+      )
     } finally {
       setTestingProviderId("")
     }
@@ -6369,11 +7407,54 @@ function SettingsPanel({
                     return (
                       <div
                         key={item.id}
+                        onDragOver={(event) => {
+                          if (
+                            !draggingProviderId ||
+                            draggingProviderId === item.id
+                          ) {
+                            return
+                          }
+                          event.preventDefault()
+                          event.dataTransfer.dropEffect = "move"
+                          setDragOverProviderId(item.id)
+                        }}
+                        onDrop={(event) => {
+                          event.preventDefault()
+                          const sourceId =
+                            event.dataTransfer.getData("text/plain") ||
+                            draggingProviderId
+                          moveProvider(sourceId, item.id)
+                          setDraggingProviderId("")
+                          setDragOverProviderId("")
+                        }}
                         className={cn(
                           "flex items-center gap-2 rounded-md border p-4",
-                          active ? "bg-secondary" : "bg-background"
+                          active ? "bg-secondary" : "bg-background",
+                          draggingProviderId === item.id ? "opacity-60" : "",
+                          dragOverProviderId === item.id &&
+                            draggingProviderId !== item.id
+                            ? "border-primary/60 bg-primary/5"
+                            : ""
                         )}
                       >
+                        <button
+                          type="button"
+                          draggable
+                          aria-label={`拖动排序 ${item.name || "模型"}`}
+                          className="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 active:cursor-grabbing"
+                          onDragStart={(event) => {
+                            setDraggingProviderId(item.id)
+                            setDragOverProviderId("")
+                            event.dataTransfer.effectAllowed = "move"
+                            event.dataTransfer.setData("text/plain", item.id)
+                          }}
+                          onDragEnd={() => {
+                            setDraggingProviderId("")
+                            setDragOverProviderId("")
+                          }}
+                        >
+                          <GripVerticalIcon className="size-4" />
+                        </button>
                         <Button
                           variant="ghost"
                           className="h-auto flex-1 items-start justify-start p-0 whitespace-normal"

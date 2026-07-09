@@ -63,7 +63,7 @@ export async function POST(request: Request) {
         parsed.data.providerOverrideId
       )
     } else if (mode === "memoryCompact") {
-      data = await callMemoryCompact(project)
+      data = await callMemoryCompact(project, parsed.data.providerOverrideId)
     } else {
       data = await callContinuation(project)
     }

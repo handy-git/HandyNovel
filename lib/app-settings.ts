@@ -102,7 +102,7 @@ export const defaultPrompts: Record<SceneKey, string> = {
   styleAnalyze:
     "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
   memoryCompact:
-    "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。不要新增章节事实，角色 id 尽量保持稳定。",
+    "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
   continue:
     "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。输出章节标题和正文。",
 }
@@ -190,9 +190,14 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       password: settings.webdav?.password ?? fallback.webdav.password,
     },
     webdavSync: {
-      lastSyncTime: settings.webdavSync?.lastSyncTime ?? fallback.webdavSync.lastSyncTime,
-      lastSyncStatus: settings.webdavSync?.lastSyncStatus ?? fallback.webdavSync.lastSyncStatus,
-      lastSyncMessage: settings.webdavSync?.lastSyncMessage ?? fallback.webdavSync.lastSyncMessage,
+      lastSyncTime:
+        settings.webdavSync?.lastSyncTime ?? fallback.webdavSync.lastSyncTime,
+      lastSyncStatus:
+        settings.webdavSync?.lastSyncStatus ??
+        fallback.webdavSync.lastSyncStatus,
+      lastSyncMessage:
+        settings.webdavSync?.lastSyncMessage ??
+        fallback.webdavSync.lastSyncMessage,
     },
   }
 }
