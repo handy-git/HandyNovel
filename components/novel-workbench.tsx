@@ -92,6 +92,7 @@ import {
 } from "@/components/ui/empty"
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldGroup,
   FieldLabel,
@@ -443,6 +444,7 @@ const defaultSettings: AppSettings = {
   recentChapterCount: 3,
   targetWords: 3000,
   continueChapterCount: 1,
+  autoAnalyzeRecentChapters: true,
   analyzeChapterBatchCount: 1,
   memoryCompactChapterInterval: 5,
   analyzeRetryDelaySeconds: 10,
@@ -646,6 +648,7 @@ export function NovelWorkbench() {
   const effectiveTargetWords = workspaceSettings.targetWords
   const effectiveRecentChapterCount = workspaceSettings.recentChapterCount
   const effectiveContinueChapterCount = workspaceSettings.continueChapterCount
+  const effectiveAutoAnalyzeRecentChapters = settings.autoAnalyzeRecentChapters
   const effectiveContinuePrompt = workspaceSettings.prompts.continue
 
   useEffect(() => {
@@ -2691,7 +2694,12 @@ export function NovelWorkbench() {
   }
 
   async function continueDraft() {
-    if (!project || isWriting || !hasAnalyzedChapters) {
+    if (
+      !project ||
+      isWriting ||
+      isAnalyzing ||
+      (!hasAnalyzedChapters && !effectiveAutoAnalyzeRecentChapters)
+    ) {
       return
     }
 
@@ -2718,6 +2726,7 @@ export function NovelWorkbench() {
 
     try {
       for (let index = 0; index < total; index += 1) {
+        current = await analyzeRecentChaptersBeforeContinue(current)
         const written = await writeNextChapter(current, index + 1, total)
         const saved = await saveProject(written.project, false)
 
@@ -2729,11 +2738,76 @@ export function NovelWorkbench() {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.success(`已续写 ${total} 章`)
       void triggerWebDAVSync()
-    } catch {
+    } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.warning("AI 续写中断，已保存完成的章节")
+      toast.warning(
+        error instanceof Error ? error.message : "AI 续写中断，已保存完成的章节"
+      )
     } finally {
       setIsWriting(false)
+    }
+  }
+
+  async function analyzeRecentChaptersBeforeContinue(current: NovelProject) {
+    if (!effectiveAutoAnalyzeRecentChapters) {
+      return current
+    }
+
+    const analyzedIds = new Set(current.memory.analyzedChapterIds)
+    const pending = current.chapters
+      .slice(-Math.max(1, effectiveRecentChapterCount))
+      .filter((chapter) => !analyzedIds.has(chapter.id))
+
+    if (pending.length === 0) {
+      return current
+    }
+
+    const retryDelayMs =
+      Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
+    setIsAnalyzing(true)
+    setIsAnalyzeStopping(false)
+    shouldStopAnalyzeRef.current = false
+    setAnalysisProgress({ done: 0, total: pending.length })
+    setAnalysisError(null)
+    analysisAgentsRef.current = []
+    agentRetryNowRef.current = {}
+    agentProviderAttemptsRef.current = {}
+    setAnalysisActivity({
+      status: "running",
+      currentTitle: "续写前搜刮最近章节",
+      currentChapterIndex: pending[0]?.index ?? 0,
+      startedAt: Date.now(),
+      chapterStartedAt: Date.now(),
+      inputTokens: 0,
+      outputTokens: 0,
+      runStats: createEmptyRunStats(),
+      agents: [],
+      chapters: pending.map((chapter) => createChapterRun(chapter)),
+      compactions: [],
+      lastHighlights: [],
+      logName: "",
+    })
+
+    try {
+      const saved = await analyzeChapterBatchWithRetry(
+        current,
+        pending,
+        0,
+        1,
+        retryDelayMs
+      )
+      if (!saved) {
+        throw new Error("最近章节搜刮失败，续写已停止")
+      }
+      setAnalysisProgress({ done: pending.length, total: pending.length })
+      toast.success("续写前最近章节搜刮完成")
+
+      return saved
+    } finally {
+      setIsAnalyzing(false)
+      setIsAnalyzeStopping(false)
+      shouldStopAnalyzeRef.current = false
+      agentRetryNowRef.current = {}
     }
   }
 
@@ -3443,7 +3517,9 @@ export function NovelWorkbench() {
                 analysisActivity={analysisActivity}
                 analysisError={analysisError}
                 modelStats={modelStats}
-                canContinue={hasAnalyzedChapters}
+                canContinue={
+                  hasAnalyzedChapters || effectiveAutoAnalyzeRecentChapters
+                }
                 onAnalyze={() => void analyzeChapters()}
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
@@ -4786,7 +4862,9 @@ function AiPanel({
               </Button>
             )}
             <Button
-              disabled={isWriting || isCompacting || !canContinue}
+              disabled={
+                isAnalyzing || isWriting || isCompacting || !canContinue
+              }
               onClick={onContinue}
             >
               {isWriting ? (
@@ -8221,6 +8299,28 @@ function SettingsPanel({
                           })
                         }
                       />
+                    </Field>
+                    <Field orientation="horizontal">
+                      <FieldContent>
+                        <FieldTitle>续写前搜刮最近章节</FieldTitle>
+                        <FieldDescription>
+                          最近章节会传给续写时，若尚未搜刮则先合并搜刮。
+                        </FieldDescription>
+                      </FieldContent>
+                      <Toggle
+                        pressed={settings.autoAnalyzeRecentChapters}
+                        variant="outline"
+                        size="sm"
+                        aria-label="续写前搜刮最近章节"
+                        onPressedChange={(pressed) =>
+                          onChange({
+                            ...settings,
+                            autoAnalyzeRecentChapters: pressed,
+                          })
+                        }
+                      >
+                        {settings.autoAnalyzeRecentChapters ? "开启" : "关闭"}
+                      </Toggle>
                     </Field>
                   </FieldGroup>
                 </CardContent>

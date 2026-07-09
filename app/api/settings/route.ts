@@ -32,6 +32,7 @@ const settingsSchema = z.object({
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
+  autoAnalyzeRecentChapters: z.boolean().optional(),
   analyzeChapterBatchCount: z.number().optional(),
   memoryCompactChapterInterval: z.number().optional(),
   analyzeRetryDelaySeconds: z.number().optional(),

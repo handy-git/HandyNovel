@@ -41,6 +41,7 @@ export type AppSettings = {
   recentChapterCount: number
   targetWords: number
   continueChapterCount: number
+  autoAnalyzeRecentChapters: boolean
   analyzeChapterBatchCount: number
   memoryCompactChapterInterval: number
   analyzeRetryDelaySeconds: number
@@ -170,6 +171,8 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       settings.continueChapterCount && settings.continueChapterCount > 0
         ? settings.continueChapterCount
         : fallback.continueChapterCount,
+    autoAnalyzeRecentChapters:
+      settings.autoAnalyzeRecentChapters ?? fallback.autoAnalyzeRecentChapters,
     analyzeChapterBatchCount:
       settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
         ? settings.analyzeChapterBatchCount
@@ -228,6 +231,7 @@ function defaultSettings(): AppSettings {
     recentChapterCount: 3,
     targetWords: 3000,
     continueChapterCount: 1,
+    autoAnalyzeRecentChapters: true,
     analyzeChapterBatchCount: 1,
     memoryCompactChapterInterval: 5,
     analyzeRetryDelaySeconds: 10,
