@@ -2628,6 +2628,7 @@ export function NovelWorkbench() {
                 onAnalyzeChapter={(chapterIds) =>
                   void analyzeChapters(chapterIds)
                 }
+                webDAVEnabled={settings.webdav.enabled}
                 syncState={settings.webdavSync}
               />
             ) : null}
@@ -3691,6 +3692,7 @@ function AiPanel({
   onRetryAgent,
   onSettingsChange,
   onAnalyzeChapter,
+  webDAVEnabled,
   syncState,
 }: {
   project: NovelProject
@@ -3713,6 +3715,7 @@ function AiPanel({
   onRetryAgent: (agentId: string, providerId?: string) => void
   onSettingsChange: (settings: WorkspaceSettings) => void
   onAnalyzeChapter: (chapterIds: string[]) => void
+  webDAVEnabled: boolean
   syncState?: WebDAVSyncState
 }) {
   const [openSettingsPanel, setOpenSettingsPanel] = useState<
@@ -3893,7 +3896,7 @@ function AiPanel({
             />
             <div
               className={cn(
-                "inline-flex h-10 shrink-0 items-center overflow-hidden rounded-md border bg-background text-sm shadow-xs transition-colors",
+                "inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border bg-background text-sm font-medium shadow-xs transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
                 analyzeChapterDisabled
                   ? "cursor-not-allowed opacity-50"
                   : "hover:bg-accent hover:text-accent-foreground"
@@ -3910,7 +3913,7 @@ function AiPanel({
               </button>
               <Input
                 aria-label="搜刮章节数"
-                className="h-7 w-10 rounded-sm border-x border-y-0 px-1 text-center shadow-none focus-visible:ring-1"
+                className="h-6 w-9 rounded-none border-x border-y-0 px-1 text-center shadow-none focus-visible:ring-1"
                 type="number"
                 min={1}
                 max={Math.max(1, sourceChapters.length)}
@@ -4248,6 +4251,7 @@ function AiPanel({
               providers={providers}
               sceneProviderIds={sceneProviderIds}
               onRetryAgent={onRetryAgent}
+              webDAVEnabled={webDAVEnabled}
               syncState={syncState}
             />
           </div>
@@ -4271,6 +4275,7 @@ function AiRunPanel({
   providers,
   sceneProviderIds,
   onRetryAgent,
+  webDAVEnabled,
   syncState,
 }: {
   project: NovelProject
@@ -4286,6 +4291,7 @@ function AiRunPanel({
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
+  webDAVEnabled: boolean
   syncState?: WebDAVSyncState
 }) {
   const [now, setNow] = useState(Date.now())
@@ -4433,7 +4439,14 @@ function AiRunPanel({
             providers={providers}
             sceneProviderIds={sceneProviderIds}
             onRetryAgent={onRetryAgent}
-            syncState={syncState}
+            syncEnabled={webDAVEnabled}
+            syncWaiting={
+              webDAVEnabled &&
+              isAnalyzing &&
+              activity.status !== "done" &&
+              syncState?.lastSyncStatus !== "syncing"
+            }
+            syncState={webDAVEnabled ? syncState : undefined}
           />
 
           <AnalysisErrorPanel
@@ -4584,12 +4597,12 @@ function ChapterAnalyzeSelect({
         ref={buttonRef}
         type="button"
         variant="outline"
-        className="h-10 w-[6.5rem] justify-between rounded-md bg-background px-3"
+        className="h-8 w-[6.5rem] justify-between bg-background"
         disabled={disabled}
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="min-w-0 truncate text-sm">
+        <span className="min-w-0 whitespace-nowrap text-sm">
           {selectedChapters[0]
             ? `第 ${selectedChapters[0].index} 章`
             : "选章节"}
@@ -5049,6 +5062,8 @@ function AgentProgressList({
   providers,
   sceneProviderIds,
   onRetryAgent,
+  syncEnabled,
+  syncWaiting,
   syncState,
 }: {
   agents: AnalysisAgentStatus[]
@@ -5056,6 +5071,8 @@ function AgentProgressList({
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
+  syncEnabled: boolean
+  syncWaiting: boolean
   syncState?: WebDAVSyncState
 }) {
   const [openResultAgentId, setOpenResultAgentId] = useState("")
@@ -5124,7 +5141,7 @@ function AgentProgressList({
               running ? "border-primary/40" : ""
             )}
           >
-            <div className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="relative flex items-center justify-between gap-3 px-3 py-2">
               <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium">
                   {agent.label}
@@ -5139,7 +5156,7 @@ function AgentProgressList({
                 </div>
               </div>
               {running ? (
-                <div className="hidden min-w-32 flex-1 items-center justify-center gap-1 text-xs text-muted-foreground sm:flex">
+                <div className="pointer-events-none absolute inset-x-24 top-1/2 hidden -translate-y-1/2 items-center justify-center gap-1 text-xs text-muted-foreground sm:flex">
                   <Loader2Icon className="size-3 shrink-0 motion-safe:animate-spin" />
                   <span className="truncate">{workingText}</span>
                 </div>
@@ -5194,37 +5211,42 @@ function AgentProgressList({
           </div>
         )
       })}
-      {syncState && syncState.lastSyncStatus !== "idle" ? (
+      {syncEnabled &&
+      (syncWaiting || (syncState && syncState.lastSyncStatus !== "idle")) ? (
         <div
           className={cn(
             "overflow-visible rounded-md border bg-background",
-            syncState.lastSyncStatus === "syncing" ? "border-primary/40" : ""
+            syncState?.lastSyncStatus === "syncing" ? "border-primary/40" : ""
           )}
         >
           <div className="flex items-center justify-between gap-3 px-3 py-2">
             <div className="min-w-0">
               <div className="truncate text-xs font-medium">WebDAV 同步</div>
               <div className="truncate text-xs text-muted-foreground">
-                {syncState.lastSyncMessage || "正在同步..."}
+                {syncWaiting
+                  ? "等待 Agent 任务完成后同步"
+                  : syncState?.lastSyncMessage || "正在同步..."}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Badge
                 variant={
-                  syncState.lastSyncStatus === "error"
+                  syncState?.lastSyncStatus === "error" && !syncWaiting
                     ? "destructive"
                     : "secondary"
                 }
               >
-                {syncState.lastSyncStatus === "syncing"
+                {syncWaiting
+                  ? "等待中"
+                  : syncState?.lastSyncStatus === "syncing"
                   ? "同步中"
-                  : syncState.lastSyncStatus === "success"
+                  : syncState?.lastSyncStatus === "success"
                     ? "已同步"
                     : "失败"}
               </Badge>
             </div>
           </div>
-          {syncState.lastSyncStatus === "syncing" ? (
+          {syncState?.lastSyncStatus === "syncing" && !syncWaiting ? (
             <div className="h-1 overflow-hidden bg-muted">
               <div className="h-full w-1/2 bg-primary motion-safe:animate-pulse" />
             </div>
@@ -6155,6 +6177,7 @@ function SettingsPanel({
     settings.providers[0]?.id ?? ""
   )
   const [showProviderKey, setShowProviderKey] = useState(false)
+  const [testingProviderId, setTestingProviderId] = useState("")
   const provider =
     settings.providers.find((item) => item.id === editingProviderId) ??
     settings.providers[0]
@@ -6230,6 +6253,37 @@ function SettingsPanel({
         ])
       ) as Record<SceneKey, string>,
     })
+  }
+
+  async function testProvider(provider: AiProvider) {
+    if (testingProviderId) {
+      return
+    }
+
+    setTestingProviderId(provider.id)
+    try {
+      const response = await fetch("/api/ai/test-provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider }),
+      })
+      const data = (await response.json().catch(() => null)) as {
+        success?: boolean
+        message?: string
+      } | null
+
+      if (response.ok && data?.success) {
+        toast.success(data.message || "模型可用")
+      } else {
+        updateProvider(provider.id, { enabled: false })
+        toast.error(`${data?.message || "模型测试失败"}，已关闭该模型`)
+      }
+    } catch {
+      updateProvider(provider.id, { enabled: false })
+      toast.error("模型测试请求失败，已关闭该模型")
+    } finally {
+      setTestingProviderId("")
+    }
   }
 
   return (
@@ -6450,8 +6504,24 @@ function SettingsPanel({
                   </CardContent>
                   <CardFooter className="flex gap-2">
                     <Button
+                      variant="outline"
+                      disabled={!provider || Boolean(testingProviderId)}
+                      onClick={() => provider && void testProvider(provider)}
+                    >
+                      {provider && testingProviderId === provider.id ? (
+                        <Loader2Icon data-icon="inline-start" />
+                      ) : (
+                        <RefreshCwIcon data-icon="inline-start" />
+                      )}
+                      测试模型
+                    </Button>
+                    <Button
                       variant="destructive"
-                      disabled={!provider || settings.providers.length <= 1}
+                      disabled={
+                        !provider ||
+                        settings.providers.length <= 1 ||
+                        testingProviderId === provider?.id
+                      }
                       onClick={() => provider && removeProvider(provider.id)}
                     >
                       <Trash2Icon data-icon="inline-start" />
