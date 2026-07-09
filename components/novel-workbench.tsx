@@ -5487,6 +5487,9 @@ function ChapterRunSummary({
   const [open, setOpen] = useState(false)
   const [side, setSide] = useState<"top" | "bottom">("bottom")
   const [openChapterId, setOpenChapterId] = useState("")
+  const [filter, setFilter] = useState<
+    "all" | "done" | "failed" | "running" | "compact"
+  >("all")
   const rootRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const stats = getChapterRunStats(chapters)
@@ -5494,6 +5497,24 @@ function ChapterRunSummary({
     (chapter) => chapter.status !== "pending"
   )
   const visibleStats = getChapterRunStats(visibleChapters)
+  const filteredChapters = [...visibleChapters].reverse().filter((chapter) => {
+    if (filter === "all") {
+      return true
+    }
+    if (filter === "done") {
+      return chapter.status === "done"
+    }
+    if (filter === "failed") {
+      return chapter.status === "error" || chapter.status === "skipped"
+    }
+    if (filter === "running") {
+      return chapter.status === "running"
+    }
+
+    return false
+  })
+  const filteredCompactions =
+    filter === "all" || filter === "compact" ? [...compactions].reverse() : []
   const activityKey = [
     chapters
       .map((chapter) =>
@@ -5515,6 +5536,7 @@ function ChapterRunSummary({
   useEffect(() => {
     setOpen(false)
     setOpenChapterId("")
+    setFilter("all")
   }, [activityKey])
 
   if (chapters.length === 0 && compactions.length === 0) {
@@ -5545,28 +5567,53 @@ function ChapterRunSummary({
           )}
         >
           <div className="mb-3 grid grid-cols-5 gap-1.5">
-            <MetricItem label="成功" value={String(visibleStats.done)} />
-            <MetricItem label="失败" value={String(visibleStats.failed)} />
-            <MetricItem label="运行" value={String(visibleStats.running)} />
-            <MetricItem label="梳理" value={String(compactions.length)} />
-            <MetricItem label="总数" value={String(visibleStats.total)} />
+            <RunFilterButton
+              label="成功"
+              value={String(visibleStats.done)}
+              active={filter === "done"}
+              onClick={() => setFilter("done")}
+            />
+            <RunFilterButton
+              label="失败"
+              value={String(visibleStats.failed)}
+              active={filter === "failed"}
+              onClick={() => setFilter("failed")}
+            />
+            <RunFilterButton
+              label="运行"
+              value={String(visibleStats.running)}
+              active={filter === "running"}
+              onClick={() => setFilter("running")}
+            />
+            <RunFilterButton
+              label="梳理"
+              value={String(compactions.length)}
+              active={filter === "compact"}
+              onClick={() => setFilter("compact")}
+            />
+            <RunFilterButton
+              label="总数"
+              value={String(visibleStats.total)}
+              active={filter === "all"}
+              onClick={() => setFilter("all")}
+            />
           </div>
-          <ScrollArea className="max-h-96">
+          <ScrollArea className="h-[min(24rem,calc(100vh-12rem))]">
             <div className="flex flex-col gap-2 pr-2">
-              {compactions.length > 0 ? (
+              {filteredCompactions.length > 0 ? (
                 <div className="rounded-md border bg-background">
                   <div className="border-b px-2 py-1.5 text-xs font-medium">
                     记忆梳理
                   </div>
                   <div className="flex flex-col gap-1 px-2 py-2">
-                    {compactions.map((compact, index) => (
+                    {filteredCompactions.map((compact, index) => (
                       <div
                         key={compact.id}
                         className="rounded-md bg-muted/50 p-2 text-xs leading-5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium">
-                            第 {index + 1} 次 ·{" "}
+                            第 {filteredCompactions.length - index} 次 ·{" "}
                             {compact.source === "auto" ? "自动" : "手动"}
                           </span>
                           <Badge
@@ -5593,12 +5640,13 @@ function ChapterRunSummary({
                   </div>
                 </div>
               ) : null}
-              {visibleChapters.length === 0 ? (
+              {filteredCompactions.length === 0 &&
+              filteredChapters.length === 0 ? (
                 <div className="rounded-md border bg-background p-3 text-xs text-muted-foreground">
-                  暂无已处理章节
+                  暂无对应记录
                 </div>
               ) : null}
-              {visibleChapters.map((chapter) => {
+              {filteredChapters.map((chapter) => {
                 const expandable =
                   chapter.status === "error" ||
                   chapter.status === "skipped" ||
@@ -5654,14 +5702,18 @@ function ChapterRunSummary({
                     </button>
                     {expanded ? (
                       <div className="flex flex-col gap-1 border-t px-2 py-2">
-                        {chapter.attempts.map((attempt, index) => (
+                        {[...chapter.attempts].reverse().map((attempt) => (
                           <div
                             key={attempt.id}
                             className="rounded-md bg-muted/50 p-2 text-xs leading-5"
                           >
                             <span className="flex items-center justify-between gap-2">
                               <span className="font-medium">
-                                第 {index + 1} 次 · {attempt.providerLabel}
+                                第{" "}
+                                {chapter.attempts.findIndex(
+                                  (item) => item.id === attempt.id
+                                ) + 1}{" "}
+                                次 · {attempt.providerLabel}
                               </span>
                               <Badge
                                 variant={
@@ -6244,6 +6296,34 @@ function MetricItem({ label, value }: { label: string; value: string }) {
       <div className="truncate text-[11px] text-muted-foreground">{label}</div>
       <div className="mt-1 truncate text-xs font-medium">{value}</div>
     </div>
+  )
+}
+
+function RunFilterButton({
+  label,
+  value,
+  active,
+  onClick,
+}: {
+  label: string
+  value: string
+  active: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "min-w-0 rounded-md border p-2 text-left transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+        active ? "border-primary/50 bg-primary/10" : "bg-background"
+      )}
+      onClick={onClick}
+    >
+      <span className="block truncate text-[11px] text-muted-foreground">
+        {label}
+      </span>
+      <span className="mt-1 block truncate text-xs font-medium">{value}</span>
+    </button>
   )
 }
 
