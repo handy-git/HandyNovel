@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   const { project } = parsed.data
 
   if (mode === "continue" && parsed.data.stream) {
-    return streamContinuation(project)
+    return streamContinuation(project, parsed.data.providerOverrideId)
   }
 
   if (mode === "chapterAnalyze" && parsed.data.stream) {
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
     } else if (mode === "memoryCompact") {
       data = await callMemoryCompact(project, parsed.data.providerOverrideId)
     } else {
-      data = await callContinuation(project)
+      data = await callContinuation(project, parsed.data.providerOverrideId)
     }
   } catch (error) {
     const message =

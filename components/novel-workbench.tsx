@@ -245,7 +245,10 @@ type AnalysisAgentStatus = {
 }
 
 type ChapterAgentKey = "plot" | "timeline" | "characters" | "setting" | "style"
-type RetryableAgentKey = ChapterAgentKey | "memoryCompact"
+type ContinuationAgentKey =
+  "continuePlan" | "continueDraft" | "continueReview" | "continueRevise"
+type RetryableAgentKey =
+  ChapterAgentKey | ContinuationAgentKey | "memoryCompact"
 type ChapterAgentResults = Partial<Record<ChapterAgentKey, unknown>>
 type AgentRetryWaiter = {
   agentId: ChapterAgentKey
@@ -2289,7 +2292,18 @@ export function NovelWorkbench() {
   }
 
   async function retryAgent(agentId: string, providerOverrideId?: string) {
-    if (!project || isWriting) {
+    if (!project) {
+      return
+    }
+
+    if (isWriting) {
+      if (isContinuationAgentKey(agentId)) {
+        const retryNow = agentRetryNowRef.current[agentId]
+        if (retryNow) {
+          retryNow()
+          toast("已开始重试当前续写 Agent")
+        }
+      }
       return
     }
 
@@ -2840,15 +2854,36 @@ export function NovelWorkbench() {
       setProject(writingProject)
     }
 
-    try {
-      const activeCharacterIds = new Set(
-        current.memory.characters
-          .filter((character) => !character.disabled)
-          .map((character) => character.id)
-      )
+    const activeCharacterIds = new Set(
+      current.memory.characters
+        .filter((character) => !character.disabled)
+        .map((character) => character.id)
+    )
+    const providers = getOrderedProviders(
+      settings.sceneProviderIds.continue,
+      settings.providers
+    )
+    const retryDelayMs =
+      Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
+    let title = writingChapter.title
+    let lastError: unknown = null
+
+    for (const [providerIndex, provider] of providers.entries()) {
+      if (providerIndex > 0) {
+        title = writingChapter.title
+        content = ""
+        syncWritingProject(
+          updateChapterContent(writingProject, writingChapter.id, {
+            title,
+            content,
+          })
+        )
+      }
+
       const requestPayload = {
         mode: "continue",
         stream: true,
+        providerOverrideId: provider.id,
         project: {
           name: current.name,
           targetWords: effectiveTargetWords,
@@ -2868,123 +2903,309 @@ export function NovelWorkbench() {
       const startedAt = Date.now()
       const inputTokens = estimateTokens(requestPayload)
       let outputTokens = 0
+      let runningAgentId: ContinuationAgentKey = "continuePlan"
+      let failedAgentId: ContinuationAgentKey = "continuePlan"
       setAnalysisActivity((activity) => ({
         ...activity,
         inputTokens: activity.inputTokens + inputTokens,
       }))
 
-      const response = await fetch("/api/ai", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(requestPayload),
-      })
+      try {
+        const response = await fetch("/api/ai", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestPayload),
+        })
 
-      if (!response.ok) {
-        const message = await readResponseError(response)
-        throw new Error(message || "AI 续写失败")
-      }
-      if (!response.body) {
-        throw new Error("empty stream")
-      }
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-      let title = writingChapter.title
-      let hasDelta = false
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) {
-          break
+        if (!response.ok) {
+          const message = await readResponseError(response)
+          throw new Error(message || "AI 续写失败")
         }
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split("\n")
-        buffer = lines.pop() ?? ""
+        if (!response.body) {
+          throw new Error("empty stream")
+        }
 
-        for (const line of lines) {
-          if (!line.trim()) {
-            continue
-          }
-          const event = parseStreamEvent(line)
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
+        let hasDelta = false
 
-          if (event.type === "title" && event.title) {
-            title = event.title
-            syncWritingProject(
-              updateChapterContent(writingProject, writingChapter.id, {
-                title,
-              })
-            )
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) {
+            break
           }
-          if (event.type === "delta" && event.content) {
-            hasDelta = true
-            content = `${content}${event.content}`
-            const deltaTokens = estimateTokens(event.content)
-            outputTokens += deltaTokens
-            setAnalysisActivity((activity) => ({
-              ...activity,
-              outputTokens: activity.outputTokens + deltaTokens,
-            }))
-            syncWritingProject(
-              updateChapterContent(writingProject, writingChapter.id, {
-                content,
-              })
-            )
-          }
-          if (event.type === "done" && event.draft) {
-            title = event.draft.title || title
-            content = event.draft.content || content
-            if (!hasDelta) {
-              const doneTokens = estimateTokens(event.draft?.content)
-              outputTokens += doneTokens
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split("\n")
+          buffer = lines.pop() ?? ""
+
+          for (const line of lines) {
+            if (!line.trim()) {
+              continue
+            }
+            const event = parseStreamEvent(line)
+
+            if (event.agent && isContinuationAgentKey(event.agent)) {
+              runningAgentId = event.agent
+            }
+            if (event.type === "agentStart") {
+              updateContinuationAgent(event, "running", provider.id)
+            }
+            if (event.type === "agentDone") {
+              updateContinuationAgent(event, "done", provider.id)
+            }
+            if (event.type === "agentError") {
+              if (event.agent && isContinuationAgentKey(event.agent)) {
+                failedAgentId = event.agent
+              }
+              updateContinuationAgent(event, "error", provider.id)
+            }
+            if (event.type === "error") {
+              throw new Error(event.error || "AI 续写失败")
+            }
+            if (event.type === "title" && event.title) {
+              title = event.title
+              syncWritingProject(
+                updateChapterContent(writingProject, writingChapter.id, {
+                  title,
+                })
+              )
+            }
+            if (event.type === "delta" && event.content) {
+              hasDelta = true
+              content = `${content}${event.content}`
+              const deltaTokens = estimateTokens(event.content)
+              outputTokens += deltaTokens
               setAnalysisActivity((activity) => ({
                 ...activity,
-                outputTokens: activity.outputTokens + doneTokens,
+                outputTokens: activity.outputTokens + deltaTokens,
               }))
+              syncWritingProject(
+                updateChapterContent(writingProject, writingChapter.id, {
+                  content,
+                })
+              )
             }
-            syncWritingProject(
-              updateChapterContent(writingProject, writingChapter.id, {
-                title,
-                content,
-              })
-            )
+            if (event.type === "done" && event.draft) {
+              title = event.draft.title || title
+              content = event.draft.content || content
+              if (!hasDelta) {
+                const doneTokens = estimateTokens(event.draft?.content)
+                outputTokens += doneTokens
+                setAnalysisActivity((activity) => ({
+                  ...activity,
+                  outputTokens: activity.outputTokens + doneTokens,
+                }))
+              }
+              syncWritingProject(
+                updateChapterContent(writingProject, writingChapter.id, {
+                  title,
+                  content,
+                })
+              )
+            }
           }
         }
-      }
 
-      setAnalysisActivity((activity) => ({
-        ...activity,
-        runStats: addRunStat(
-          activity.runStats,
-          inputTokens + outputTokens,
-          Date.now() - startedAt
-        ),
-      }))
+        setAnalysisActivity((activity) => ({
+          ...activity,
+          runStats: addRunStat(
+            activity.runStats,
+            inputTokens + outputTokens,
+            Date.now() - startedAt
+          ),
+        }))
 
-      return {
-        project: writingProject,
-        chapterId: writingChapter.id,
-        title,
-      }
-    } catch {
-      const fallback = buildContinuation(current, content)
-      syncWritingProject(
-        updateChapterContent(writingProject, writingChapter.id, {
-          title: fallback.title,
-          content: fallback.content,
-        })
-      )
-      setAnalysisActivity((activity) => ({
-        ...activity,
-        outputTokens: activity.outputTokens + estimateTokens(fallback.content),
-      }))
+        return {
+          project: writingProject,
+          chapterId: writingChapter.id,
+          title,
+        }
+      } catch (error) {
+        lastError = error
+        const retryAgentId = failedAgentId || runningAgentId
+        const nextProvider = providers[providerIndex + 1]
 
-      return {
-        project: writingProject,
-        chapterId: writingChapter.id,
-        title: fallback.title,
+        if (nextProvider) {
+          const nextRetryAt = Date.now() + retryDelayMs
+          scheduleContinuationAgentRetry(
+            retryAgentId,
+            nextProvider,
+            nextRetryAt,
+            providerIndex + 2,
+            providers.length,
+            error
+          )
+          toast.error(
+            `${error instanceof Error ? error.message : "AI 续写失败"}，${Math.ceil(
+              retryDelayMs / 1000
+            )} 秒后重试`
+          )
+          await waitAgentRetry(retryAgentId, nextRetryAt)
+          continue
+        }
+
+        finishContinuationAgentRetries(
+          retryAgentId,
+          error,
+          providers.length || 1
+        )
       }
     }
+
+    if (lastError) {
+      toast.error(
+        lastError instanceof Error
+          ? lastError.message
+          : "AI 续写失败，已使用本地续写"
+      )
+    }
+
+    const fallback = buildContinuation(current, content)
+    syncWritingProject(
+      updateChapterContent(writingProject, writingChapter.id, {
+        title: fallback.title,
+        content: fallback.content,
+      })
+    )
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      outputTokens: activity.outputTokens + estimateTokens(fallback.content),
+    }))
+
+    return {
+      project: writingProject,
+      chapterId: writingChapter.id,
+      title: fallback.title,
+    }
+  }
+
+  function updateContinuationAgent(
+    event: ReturnType<typeof parseStreamEvent>,
+    status: AnalysisAgentStatus["status"],
+    providerId: string
+  ) {
+    if (!event.agent || !isContinuationAgentKey(event.agent)) {
+      return
+    }
+
+    const currentAgent = analysisAgentsRef.current.find(
+      (agent) => agent.id === event.agent
+    )
+    const now = Date.now()
+    const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+      id: event.agent,
+      label: event.label ?? getContinuationAgentLabel(event.agent),
+      description:
+        event.description ??
+        currentAgent?.description ??
+        getContinuationAgentDescription(event.agent),
+      status,
+      startedAt: status === "running" ? now : (currentAgent?.startedAt ?? now),
+      finishedAt: status === "running" ? 0 : now,
+      elapsedMs:
+        status === "done"
+          ? (event.elapsedMs ??
+            (currentAgent?.startedAt ? now - currentAgent.startedAt : 0))
+          : status === "error" && currentAgent?.startedAt
+            ? now - currentAgent.startedAt
+            : 0,
+      detail:
+        status === "running"
+          ? "运行中"
+          : status === "error"
+            ? (event.error ?? "执行失败")
+            : getAgentDetail(event.result),
+      result: status === "done" ? event.result : currentAgent?.result,
+      providerId,
+      providerText: getProviderText(providerId, settings.providers),
+      retryNextAt: 0,
+      retryProviderId: "",
+      retryProviderName: "",
+      retryAttempt: 0,
+      retryMax: 0,
+    })
+    analysisAgentsRef.current = nextAgents
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      agents: nextAgents,
+    }))
+  }
+
+  function scheduleContinuationAgentRetry(
+    agentId: ContinuationAgentKey,
+    nextProvider: AiProvider,
+    nextRetryAt: number,
+    retryAttempt: number,
+    retryMax: number,
+    error: unknown
+  ) {
+    const currentAgent = analysisAgentsRef.current.find(
+      (agent) => agent.id === agentId
+    )
+    const now = Date.now()
+    const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+      id: agentId,
+      label: currentAgent?.label ?? getContinuationAgentLabel(agentId),
+      description:
+        currentAgent?.description ?? getContinuationAgentDescription(agentId),
+      status: "error",
+      startedAt: currentAgent?.startedAt ?? now,
+      finishedAt: now,
+      elapsedMs: currentAgent?.startedAt ? now - currentAgent.startedAt : 0,
+      detail: error instanceof Error ? error.message : "AI 续写失败",
+      result: currentAgent?.result,
+      providerId: currentAgent?.providerId,
+      providerText: currentAgent?.providerText,
+      retryNextAt: nextRetryAt,
+      retryProviderId: nextProvider.id,
+      retryProviderName: getProviderName(nextProvider),
+      retryAttempt,
+      retryMax,
+    })
+    analysisAgentsRef.current = nextAgents
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      agents: nextAgents,
+    }))
+  }
+
+  function finishContinuationAgentRetries(
+    agentId: ContinuationAgentKey,
+    error: unknown,
+    retryMax: number
+  ) {
+    const currentAgent = analysisAgentsRef.current.find(
+      (agent) => agent.id === agentId
+    )
+    const now = Date.now()
+    const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
+      id: agentId,
+      label: currentAgent?.label ?? getContinuationAgentLabel(agentId),
+      description:
+        currentAgent?.description ?? getContinuationAgentDescription(agentId),
+      status: "error",
+      startedAt: currentAgent?.startedAt ?? now,
+      finishedAt: now,
+      elapsedMs: currentAgent?.startedAt ? now - currentAgent.startedAt : 0,
+      detail: error instanceof Error ? error.message : "AI 续写失败",
+      result: currentAgent?.result,
+      providerId: currentAgent?.providerId,
+      providerText: currentAgent?.providerText,
+      retryNextAt: 0,
+      retryProviderId: "",
+      retryProviderName: "",
+      retryAttempt: retryMax,
+      retryMax,
+    })
+    analysisAgentsRef.current = nextAgents
+
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      agents: nextAgents,
+    }))
   }
 
   function exportTxt() {
@@ -3984,7 +4205,20 @@ async function readResponseError(response: Response) {
 function parseStreamEvent(line: string) {
   try {
     return JSON.parse(line) as {
-      type: "title" | "delta" | "done"
+      type:
+        | "agentStart"
+        | "agentDone"
+        | "agentError"
+        | "title"
+        | "delta"
+        | "done"
+        | "error"
+      agent?: string
+      label?: string
+      description?: string
+      elapsedMs?: number
+      result?: unknown
+      error?: string
       title?: string
       content?: string
       draft?: { title: string; content: string }
@@ -4074,7 +4308,20 @@ function isChapterAgentKey(value: string): value is ChapterAgentKey {
 }
 
 function isRetryableAgentKey(value: string): value is RetryableAgentKey {
-  return value === "memoryCompact" || isChapterAgentKey(value)
+  return (
+    value === "memoryCompact" ||
+    isChapterAgentKey(value) ||
+    isContinuationAgentKey(value)
+  )
+}
+
+function isContinuationAgentKey(value: string): value is ContinuationAgentKey {
+  return [
+    "continuePlan",
+    "continueDraft",
+    "continueReview",
+    "continueRevise",
+  ].includes(value as ContinuationAgentKey)
 }
 
 function getAgentSceneKey(agentId: ChapterAgentKey): SceneKey {
@@ -4139,6 +4386,34 @@ function getAgentProviderId(
   return providers.some((provider) => provider.id === providerId)
     ? providerId
     : (providers[0]?.id ?? "")
+}
+
+function getContinuationAgentLabel(agentId: ContinuationAgentKey) {
+  if (agentId === "continuePlan") {
+    return "章节规划 Agent"
+  }
+  if (agentId === "continueDraft") {
+    return "正文续写 Agent"
+  }
+  if (agentId === "continueReview") {
+    return "续写自检 Agent"
+  }
+
+  return "续写修订 Agent"
+}
+
+function getContinuationAgentDescription(agentId: ContinuationAgentKey) {
+  if (agentId === "continuePlan") {
+    return "规划下一章关键节拍"
+  }
+  if (agentId === "continueDraft") {
+    return "根据规划和上下文生成正文"
+  }
+  if (agentId === "continueReview") {
+    return "检查正文承接、设定和计划一致性"
+  }
+
+  return "仅在自检发现严重问题时修订正文"
 }
 
 function getFailedAgentIds(agents: AnalysisAgentStatus[]) {

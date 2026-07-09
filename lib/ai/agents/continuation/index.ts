@@ -14,6 +14,7 @@ import {
   getChatCompletionDelta,
   getFocusedCharacters,
   getFocusCharacterPrompt,
+  getProviderById,
   isProviderReady,
   mockContinue,
   parseAiJson,
@@ -22,6 +23,27 @@ import {
   type AiResponse,
   type ProjectPayload,
 } from "@/lib/ai/shared"
+
+const continuationAgentConfigs = {
+  continuePlan: {
+    label: "章节规划 Agent",
+    description: "规划下一章关键节拍",
+  },
+  continueDraft: {
+    label: "正文续写 Agent",
+    description: "根据规划和上下文生成正文",
+  },
+  continueReview: {
+    label: "续写自检 Agent",
+    description: "检查正文承接、设定和计划一致性",
+  },
+  continueRevise: {
+    label: "续写修订 Agent",
+    description: "仅在自检发现严重问题时修订正文",
+  },
+} as const
+
+type ContinuationAgentKey = keyof typeof continuationAgentConfigs
 
 const chapterPlanSchema = z.object({
   titleHint: z.string(),
@@ -45,15 +67,20 @@ type ChapterPlan = z.infer<typeof chapterPlanSchema>
 type DraftReview = z.infer<typeof draftReviewSchema>
 type ContinuationContext = ReturnType<typeof buildContinuationContext>
 
-export async function callContinuation(project: ProjectPayload | undefined) {
+export async function callContinuation(
+  project: ProjectPayload | undefined,
+  providerOverrideId?: string
+) {
   const settings = await getWorkspaceSettings()
-  const provider = await getProviderForScene("continue")
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene("continue")
 
   if (!isProviderReady(provider)) {
     return mockContinue(project)
   }
 
-  const client = await createClient("continue")
+  const client = await createClient("continue", provider)
   const prompt = project?.continuePrompt || settings.prompts.continue
   const context = buildContinuationContext(project)
   const plan = await planContinuation(
@@ -100,20 +127,19 @@ export async function callContinuation(project: ProjectPayload | undefined) {
   } satisfies AiResponse
 }
 
-export async function streamContinuation(project: ProjectPayload | undefined) {
+export async function streamContinuation(
+  project: ProjectPayload | undefined,
+  providerOverrideId?: string
+) {
   const settings = await getWorkspaceSettings()
-  const provider = await getProviderForScene("continue")
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene("continue")
   const encoder = new TextEncoder()
 
   if (!isProviderReady(provider)) {
-    const mock = mockContinue(project)
-
     return new Response(
-      toNdjson([
-        { type: "title", title: mock.draft.title },
-        { type: "delta", content: mock.draft.content },
-        { type: "done", draft: mock.draft, note: mock.note },
-      ]),
+      toNdjson([{ type: "error", error: "未配置续写模型，请先检查场景绑定" }]),
       { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } }
     )
   }
@@ -123,17 +149,88 @@ export async function streamContinuation(project: ProjectPayload | undefined) {
       let title = project?.currentDraft?.title || "续写"
       let content = ""
 
+      const emitAgentStart = (agent: ContinuationAgentKey) => {
+        const config = continuationAgentConfigs[agent]
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([
+              {
+                type: "agentStart",
+                agent,
+                label: config.label,
+                description: config.description,
+              },
+            ])
+          )
+        )
+      }
+      const emitAgentDone = (
+        agent: ContinuationAgentKey,
+        startedAt: number,
+        result: unknown
+      ) => {
+        const config = continuationAgentConfigs[agent]
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([
+              {
+                type: "agentDone",
+                agent,
+                label: config.label,
+                elapsedMs: Date.now() - startedAt,
+                result,
+              },
+            ])
+          )
+        )
+      }
+      const emitAgentError = (agent: ContinuationAgentKey, error: unknown) => {
+        const config = continuationAgentConfigs[agent]
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([
+              {
+                type: "agentError",
+                agent,
+                label: config.label,
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : `${config.label} 执行失败`,
+              },
+            ])
+          )
+        )
+      }
+
+      let draftStarted = false
+      let draftCompleted = false
+
       try {
-        const client = await createClient("continue")
+        const client = await createClient("continue", provider)
         const prompt = project?.continuePrompt || settings.prompts.continue
         const context = buildContinuationContext(project)
-        const plan = await planContinuation(
-          client,
-          provider.model,
-          project,
-          prompt,
-          context
-        )
+        emitAgentStart("continuePlan")
+        const planStartedAt = Date.now()
+        let plan: ChapterPlan
+        try {
+          plan = await planContinuation(
+            client,
+            provider.model,
+            project,
+            prompt,
+            context
+          )
+          assertPlanSuccess(plan)
+          emitAgentDone("continuePlan", planStartedAt, plan)
+        } catch (error) {
+          emitAgentError("continuePlan", error)
+          throw error
+        }
+
+        emitAgentStart("continueDraft")
+        draftStarted = true
+        const draftStartedAt = Date.now()
         const completion = await client.chat.completions.create({
           ...defaultThinking,
           model: provider.model,
@@ -164,7 +261,10 @@ export async function streamContinuation(project: ProjectPayload | undefined) {
         }
 
         const parsed = parseStreamDraft(title, content)
+        assertDraftSuccess(parsed, "正文续写", project)
         title = parsed.title
+        emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed))
+        draftCompleted = true
         const finalDraft = await finalizeStreamDraft(
           client,
           provider.model,
@@ -172,7 +272,8 @@ export async function streamContinuation(project: ProjectPayload | undefined) {
           prompt,
           context,
           plan,
-          parsed
+          parsed,
+          { emitAgentStart, emitAgentDone, emitAgentError }
         )
         controller.enqueue(
           encoder.encode(
@@ -182,19 +283,16 @@ export async function streamContinuation(project: ProjectPayload | undefined) {
           )
         )
       } catch (error) {
-        const fallback = mockContinue(project)
+        if (draftStarted && !draftCompleted) {
+          emitAgentError("continueDraft", error)
+        }
         controller.enqueue(
           encoder.encode(
             toNdjson([
-              { type: "title", title: fallback.draft.title },
-              { type: "delta", content: fallback.draft.content },
               {
-                type: "done",
-                draft: fallback.draft,
-                note:
-                  error instanceof Error
-                    ? error.message
-                    : "AI 调用失败，已使用本地续写",
+                type: "error",
+                error:
+                  error instanceof Error ? error.message : "AI 续写调用失败",
               },
             ])
           )
@@ -241,7 +339,10 @@ async function planContinuation(
     "章节规划"
   )
 
-  return chapterPlanSchema.parse(parseAiJson(content, "章节规划"))
+  const plan = chapterPlanSchema.parse(parseAiJson(content, "章节规划"))
+  assertPlanSuccess(plan)
+
+  return plan
 }
 
 async function draftContinuation(
@@ -273,7 +374,10 @@ async function draftContinuation(
     "续写"
   )
 
-  return continueResponseSchema.parse(parseAiJson(content, "续写")).draft
+  const draft = continueResponseSchema.parse(parseAiJson(content, "续写")).draft
+  assertDraftSuccess(draft, "续写", project)
+
+  return draft
 }
 
 async function reviewContinuation(
@@ -312,7 +416,10 @@ async function reviewContinuation(
     "续写自检"
   )
 
-  return draftReviewSchema.parse(parseAiJson(content, "续写自检"))
+  const review = draftReviewSchema.parse(parseAiJson(content, "续写自检"))
+  assertReviewSuccess(review)
+
+  return review
 }
 
 async function reviseContinuation(
@@ -353,7 +460,12 @@ async function reviseContinuation(
     "续写修订"
   )
 
-  return continueResponseSchema.parse(parseAiJson(content, "续写修订")).draft
+  const revisedDraft = continueResponseSchema.parse(
+    parseAiJson(content, "续写修订")
+  ).draft
+  assertDraftSuccess(revisedDraft, "续写修订", project)
+
+  return revisedDraft
 }
 
 async function finalizeStreamDraft(
@@ -363,10 +475,22 @@ async function finalizeStreamDraft(
   prompt: string,
   context: ContinuationContext,
   plan: ChapterPlan,
-  draft: Draft
+  draft: Draft,
+  emit?: {
+    emitAgentStart: (agent: ContinuationAgentKey) => void
+    emitAgentDone: (
+      agent: ContinuationAgentKey,
+      startedAt: number,
+      result: unknown
+    ) => void
+    emitAgentError: (agent: ContinuationAgentKey, error: unknown) => void
+  }
 ) {
+  emit?.emitAgentStart("continueReview")
+  const reviewStartedAt = Date.now()
+  let review: DraftReview
   try {
-    const review = await reviewContinuation(
+    review = await reviewContinuation(
       client,
       model,
       project,
@@ -375,31 +499,41 @@ async function finalizeStreamDraft(
       plan,
       draft
     )
-    const finalDraft = shouldReviseDraft(review)
-      ? await reviseContinuation(
-          client,
-          model,
-          project,
-          prompt,
-          context,
-          plan,
-          draft,
-          review
-        )
-      : draft
-
-    return {
-      draft: finalDraft,
-      note: buildContinueNote(review, finalDraft !== draft),
-    }
+    emit?.emitAgentDone("continueReview", reviewStartedAt, review)
   } catch (error) {
-    return {
-      draft,
-      note:
-        error instanceof Error
-          ? `续写已完成，自检跳过：${error.message}`
-          : "续写已完成，自检跳过",
+    emit?.emitAgentError("continueReview", error)
+    throw error
+  }
+
+  let finalDraft = draft
+  if (shouldReviseDraft(review)) {
+    emit?.emitAgentStart("continueRevise")
+    const reviseStartedAt = Date.now()
+    try {
+      finalDraft = await reviseContinuation(
+        client,
+        model,
+        project,
+        prompt,
+        context,
+        plan,
+        draft,
+        review
+      )
+      emit?.emitAgentDone(
+        "continueRevise",
+        reviseStartedAt,
+        summarizeDraft(finalDraft)
+      )
+    } catch (error) {
+      emit?.emitAgentError("continueRevise", error)
+      throw error
     }
+  }
+
+  return {
+    draft: finalDraft,
+    note: buildContinueNote(review, finalDraft !== draft),
   }
 }
 
@@ -539,6 +673,79 @@ function streamContinuePrompt(
     "续写上下文如下：",
     JSON.stringify(context, null, 2).slice(0, 32000),
   ].join("\n")
+}
+
+function summarizeDraft(draft: Draft) {
+  return {
+    title: draft.title,
+    wordCount: draft.content.length,
+    preview: draft.content.slice(0, 500),
+  }
+}
+
+function assertPlanSuccess(plan: ChapterPlan) {
+  if (!plan.goal.trim() || !plan.opening.trim() || plan.keyBeats.length === 0) {
+    throw new Error("章节规划结果不完整")
+  }
+  if (
+    (plan.titleHint.trim() && looksLikeErrorResponse(plan.titleHint)) ||
+    looksLikeErrorResponse(plan.goal) ||
+    looksLikeErrorResponse(plan.opening)
+  ) {
+    throw new Error("章节规划返回了错误内容")
+  }
+}
+
+function assertDraftSuccess(
+  draft: Draft,
+  label: string,
+  project: ProjectPayload | undefined
+) {
+  const title = draft.title.trim()
+  const content = draft.content.trim()
+
+  if (!title || !content) {
+    throw new Error(`${label}结果为空`)
+  }
+  if (content.length < getMinimumDraftLength(project)) {
+    throw new Error(`${label}正文过短，疑似生成失败`)
+  }
+  if (looksLikeErrorResponse(`${title}\n${content}`)) {
+    throw new Error(`${label}返回了错误内容`)
+  }
+}
+
+function assertReviewSuccess(review: DraftReview) {
+  if (
+    looksLikeErrorResponse(review.revisionAdvice) &&
+    review.issues.length === 0
+  ) {
+    throw new Error("续写自检返回了错误内容")
+  }
+}
+
+function getMinimumDraftLength(project: ProjectPayload | undefined) {
+  const targetWords = project?.targetWords ?? 3000
+
+  return Math.min(300, Math.max(80, Math.floor(targetWords * 0.08)))
+}
+
+function looksLikeErrorResponse(value: string) {
+  const text = value.trim().replace(/\s+/g, " ")
+
+  if (!text) {
+    return true
+  }
+
+  return (
+    /^(\[?error\]?|failed|exception|错误|失败|异常|抱歉|对不起|无法|不能)/i.test(
+      text
+    ) ||
+    (text.length <= 300 &&
+      /(错误|失败|异常|error|failed|exception|api key|rate limit|quota|unauthorized|timeout|模型调用|请求失败)/i.test(
+        text
+      ))
+  )
 }
 
 function shouldReviseDraft(review: DraftReview) {
