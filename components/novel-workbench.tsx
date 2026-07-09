@@ -1171,7 +1171,7 @@ export function NovelWorkbench() {
     })
     let current = project
     let hasSkippedChapter = false
-    let successfulAnalyzeSinceCompact = 0
+    let successfulAnalyzeRunsSinceCompact = 0
     let completedChapters = 0
     const batches =
       selectedIds.size > 0
@@ -1192,10 +1192,10 @@ export function NovelWorkbench() {
 
         if (nextProject) {
           current = nextProject
-          successfulAnalyzeSinceCompact += batch.length
-          if (successfulAnalyzeSinceCompact >= compactInterval) {
+          successfulAnalyzeRunsSinceCompact += 1
+          if (successfulAnalyzeRunsSinceCompact >= compactInterval) {
             current = await compactMemoryAndSave(current, "auto")
-            successfulAnalyzeSinceCompact -= compactInterval
+            successfulAnalyzeRunsSinceCompact -= compactInterval
           }
         } else if (!shouldStopAnalyzeRef.current) {
           hasSkippedChapter = true
@@ -4906,7 +4906,7 @@ function AiPanel({
                   <CardTitle className="text-sm">AI 搜刮设置</CardTitle>
                   <CardDescription>
                     自动搜刮每次处理 {effectiveAnalyzeBatchCount} 章，每{" "}
-                    {settings.memoryCompactChapterInterval} 章梳理记忆，失败后{" "}
+                    {settings.memoryCompactChapterInterval} 次梳理记忆，失败后{" "}
                     {effectiveAnalyzeRetryDelaySeconds} 秒重试。
                   </CardDescription>
                 </CardHeader>
@@ -4952,6 +4952,9 @@ function AiPanel({
                       <FieldLabel htmlFor="ai-project-compact-interval">
                         自动梳理间隔
                       </FieldLabel>
+                      <FieldDescription>
+                        按成功搜刮批次数计算，不按章节数计算。
+                      </FieldDescription>
                       <Input
                         id="ai-project-compact-interval"
                         type="number"
@@ -8010,6 +8013,9 @@ function SettingsPanel({
                       <FieldLabel htmlFor="settings-compact-interval">
                         自动梳理间隔
                       </FieldLabel>
+                      <FieldDescription>
+                        按成功搜刮批次数计算，不按章节数计算。
+                      </FieldDescription>
                       <Input
                         id="settings-compact-interval"
                         type="number"
