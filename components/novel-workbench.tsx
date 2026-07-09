@@ -1251,7 +1251,7 @@ export function NovelWorkbench() {
     setAnalysisProgress({ done: index, total })
 
     try {
-      return await analyzeChapterAndSave(current, chapter)
+      return await analyzeChapterAndSave(current, chapter, retryDelayMs)
     } catch (error) {
       if (shouldStopAnalyzeRef.current) {
         return null
@@ -1428,7 +1428,8 @@ export function NovelWorkbench() {
 
   async function analyzeChapterAndSave(
     current: NovelProject,
-    chapter: NovelProject["chapters"][number]
+    chapter: NovelProject["chapters"][number],
+    retryDelayMs: number
   ) {
     const requestPayload = {
       mode: "chapterAnalyze",
@@ -1497,7 +1498,11 @@ export function NovelWorkbench() {
         response,
         chapter,
         undefined,
-        recordedAgentStats
+        recordedAgentStats,
+        {
+          current,
+          retryDelayMs,
+        }
       )
       if (data.mode !== "chapterAnalyze" || !data.memory) {
         throw new Error(
@@ -1609,6 +1614,43 @@ export function NovelWorkbench() {
     }
 
     return null
+  }
+
+  async function retrySingleAgentWithProviders(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number],
+    agentId: ChapterAgentKey,
+    retryDelayMs: number
+  ) {
+    let latestData: AiResponse | null = null
+
+    while (!shouldStopAnalyzeRef.current) {
+      const providerId = getNextAgentRetryProviderId(agentId)
+      if (!providerId) {
+        break
+      }
+
+      const nextRetryAt = Date.now() + retryDelayMs
+      scheduleAgentRetry(agentId, providerId, nextRetryAt)
+      await waitAgentRetry(agentId, nextRetryAt)
+      if (shouldStopAnalyzeRef.current) {
+        break
+      }
+
+      try {
+        latestData = await retryChapterAgent(
+          current,
+          chapter,
+          agentId,
+          providerId
+        )
+        return latestData
+      } catch {
+        // 当前模型失败后继续尝试该 Agent 的下一个可用模型。
+      }
+    }
+
+    return latestData
   }
 
   function getRetriableAgentIds() {
@@ -1883,16 +1925,51 @@ export function NovelWorkbench() {
     return saved
   }
 
+  async function buildChapterDataFromAgentResults(
+    current: NovelProject,
+    chapter: NovelProject["chapters"][number]
+  ) {
+    const response = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "chapterAnalyze",
+        agents: [],
+        agentResults: chapterAgentResultsRef.current,
+        project: {
+          id: current.id,
+          name: current.name,
+          memory: current.memory,
+          chapter,
+        },
+      }),
+    })
+    const data = (await response.json()) as AiResponse & AiErrorResponse
+    if (!response.ok || data.mode !== "chapterAnalyze" || !data.memory) {
+      throw new Error(data.error || "Agent 重试结果合并失败")
+    }
+
+    return data
+  }
+
   async function readAnalyzeStream(
     response: Response,
     chapter: NovelProject["chapters"][number],
     providerOverrideId?: string,
-    recordedAgentStats = new Set<ChapterAgentKey>()
+    recordedAgentStats = new Set<ChapterAgentKey>(),
+    immediateRetry?: {
+      current: NovelProject
+      retryDelayMs: number
+    }
   ) {
     const reader = response.body!.getReader()
     const decoder = new TextDecoder()
     let buffer = ""
     let finalData: AiResponse | null = null
+    const activeRetryPromises = new Map<
+      ChapterAgentKey,
+      Promise<AiResponse | null>
+    >()
 
     while (true) {
       const { done, value } = await reader.read()
@@ -2023,6 +2100,11 @@ export function NovelWorkbench() {
           const currentAgent = analysisAgentsRef.current.find(
             (agent) => agent.id === event.agent
           )
+          const retryAttempt =
+            event.agent && isChapterAgentKey(event.agent)
+              ? (agentProviderAttemptsRef.current[event.agent]?.length ?? 0)
+              : 0
+          const retryMax = getAvailableProviders(settings.providers).length
           const nextAgents = upsertAgentStatus(analysisAgentsRef.current, {
             id: event.agent ?? "",
             label: event.label ?? "Agent",
@@ -2052,6 +2134,11 @@ export function NovelWorkbench() {
                     providerOverrideId
                   )
                 : ""),
+            retryNextAt: 0,
+            retryProviderId: "",
+            retryProviderName: "",
+            retryAttempt,
+            retryMax,
           })
           analysisAgentsRef.current = nextAgents
           if (event.agent && isChapterAgentKey(event.agent)) {
@@ -2075,8 +2162,33 @@ export function NovelWorkbench() {
             ...activity,
             agents: nextAgents,
           }))
+          if (
+            immediateRetry &&
+            event.agent &&
+            isChapterAgentKey(event.agent) &&
+            !activeRetryPromises.has(event.agent)
+          ) {
+            activeRetryPromises.set(
+              event.agent,
+              retrySingleAgentWithProviders(
+                immediateRetry.current,
+                chapter,
+                event.agent,
+                immediateRetry.retryDelayMs
+              )
+            )
+          }
         }
         if (event.type === "error") {
+          if (activeRetryPromises.size > 0 && immediateRetry) {
+            await Promise.allSettled(activeRetryPromises.values())
+            if (isChapterAgentComplete()) {
+              return buildChapterDataFromAgentResults(
+                immediateRetry.current,
+                chapter
+              )
+            }
+          }
           const failedRunningAgents = analysisAgentsRef.current.filter(
             (agent) => agent.status === "running" && isChapterAgentKey(agent.id)
           )
@@ -5980,6 +6092,10 @@ function AgentRetryControl({
       ? Math.ceil((agent.retryNextAt - now) / 1000)
       : 0
   const retryProviderId = agent.retryProviderId || undefined
+  const allTried =
+    Boolean(agent.retryMax) &&
+    Boolean(agent.retryAttempt) &&
+    (agent.retryAttempt ?? 0) >= (agent.retryMax ?? 0)
 
   return (
     <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
@@ -5991,8 +6107,10 @@ function AgentRetryControl({
             ? ` · ${agent.retryAttempt}/${agent.retryMax}`
             : ""}
         </span>
-      ) : (
+      ) : allTried ? (
         <span className="whitespace-nowrap">模型已全部尝试</span>
+      ) : (
+        <span className="whitespace-nowrap">等待本轮完成后重试</span>
       )}
       <Button
         variant="outline"

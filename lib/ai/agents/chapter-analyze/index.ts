@@ -416,7 +416,7 @@ async function callChapterAgent(
 }
 
 function getRequestedAgents(agents?: ChapterAgentKey[]) {
-  if (!agents || agents.length === 0) {
+  if (!agents) {
     return chapterAgentKeys
   }
 
