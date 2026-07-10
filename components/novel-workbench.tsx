@@ -8210,7 +8210,7 @@ function SettingsPanel({
                       }}
                     >
                       <CheckCircle2Icon data-icon="inline-start" />
-                      应用全场景
+                      应用
                     </Button>
                     <Button
                       variant="outline"
