@@ -7946,16 +7946,6 @@ function SettingsPanel({
               WebDAV
             </TabsTrigger>
           </TabsList>
-          <div className="mt-auto border-t p-2">
-            <Button className="w-full" disabled={isSaving} onClick={onSave}>
-              {isSaving ? (
-                <Loader2Icon data-icon="inline-start" />
-              ) : (
-                <CheckCircle2Icon data-icon="inline-start" />
-              )}
-              {isSaving ? "自动保存中" : "已自动保存"}
-            </Button>
-          </div>
         </div>
 
         <TabsContent value="models" className="min-w-0">
