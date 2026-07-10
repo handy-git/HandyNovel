@@ -232,8 +232,8 @@ export async function findChapterFactByHash(sourceHash: string) {
   }
 
   const files = (await fs.readdir(factDir))
-    .filter((file) => /^\d+\.json$/.test(file))
-    .sort((left, right) => Number.parseInt(left) - Number.parseInt(right))
+    .filter((file) => file.endsWith(".json"))
+    .sort()
 
   for (const file of files) {
     try {
@@ -260,8 +260,8 @@ export async function saveChapterFactByHash(
   await fs.ensureDir(factDir)
 
   const files = (await fs.readdir(factDir))
-    .filter((file) => /^\d+\.json$/.test(file))
-    .sort((left, right) => Number.parseInt(left) - Number.parseInt(right))
+    .filter((file) => file.endsWith(".json"))
+    .sort()
   let fileName = ""
 
   for (const file of files) {
@@ -279,17 +279,21 @@ export async function saveChapterFactByHash(
   }
 
   if (!fileName) {
-    const lastIndex = files.reduce(
-      (max, file) => Math.max(max, Number.parseInt(file)),
-      0
-    )
-    fileName = `${lastIndex + 1}.json`
+    const chapterRange = fact.chapterRange as
+      | { startIndex?: number; endIndex?: number }
+      | undefined
+    const startIndex = chapterRange?.startIndex ?? 0
+    const endIndex = chapterRange?.endIndex ?? 0
+    fileName =
+      startIndex > 0
+        ? startIndex === endIndex
+          ? `第 ${startIndex} 章.json`
+          : `第 ${startIndex}-${endIndex} 章.json`
+        : `事实 ${files.length + 1}.json`
   }
 
-  const batchIndex = Number.parseInt(fileName)
   const data = {
     ...fact,
-    batchIndex,
     sourceHash,
     updatedAt: new Date().toISOString(),
   }
