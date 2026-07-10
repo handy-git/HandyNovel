@@ -190,11 +190,40 @@ export function createEmptyMemory(): Memory {
  * 确保 memory 结构完整，sourceChapterCount 有默认值
  */
 export function normalizeProject(project: NovelProjectInput): NovelProject {
+  const chapters = normalizeChapters(project.chapters)
+  const activeChapterId = chapters.some(
+    (chapter) => chapter.id === project.activeChapterId
+  )
+    ? project.activeChapterId
+    : ""
+
   return {
     ...project,
+    chapters,
+    activeChapterId,
     memory: normalizeMemory(project.memory),
-    sourceChapterCount: project.sourceChapterCount ?? project.chapters.length,
+    sourceChapterCount: Math.min(
+      project.sourceChapterCount ?? chapters.length,
+      chapters.length
+    ),
   }
+}
+
+function normalizeChapters(chapters: Chapter[]) {
+  const seenIds = new Set<string>()
+  const seenIndexes = new Set<number>()
+
+  return [...chapters]
+    .sort((a, b) => a.index - b.index)
+    .filter((chapter) => {
+      if (seenIds.has(chapter.id) || seenIndexes.has(chapter.index)) {
+        return false
+      }
+
+      seenIds.add(chapter.id)
+      seenIndexes.add(chapter.index)
+      return true
+    })
 }
 
 /**

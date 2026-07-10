@@ -350,7 +350,25 @@ export function getChatCompletionDelta(chunk: ChatCompletionChunk) {
     return ""
   }
 
-  return normalizeMessageContent((delta as { content?: unknown }).content)
+  const content = (delta as { content?: unknown }).content
+  if (typeof content === "string") {
+    return content
+  }
+
+  if (!Array.isArray(content)) {
+    return ""
+  }
+
+  return content
+    .map((item) => {
+      if (!item || typeof item !== "object") {
+        return ""
+      }
+
+      const text = (item as { text?: unknown }).text
+      return typeof text === "string" ? text : ""
+    })
+    .join("")
 }
 
 export async function getProviderById(providerId: string) {

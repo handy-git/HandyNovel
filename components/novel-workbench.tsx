@@ -62,7 +62,6 @@ import {
   buildContinuation,
   buildExportText,
   createEmptyMemory,
-  getActiveChapter,
   mergeMemory,
   updateChapterContent,
   type CharacterProfile,
@@ -586,9 +585,34 @@ export function NovelWorkbench() {
     useState<PanelLayout>(defaultPanelLayout)
   const panelGroupRef = useRef<GroupImperativeHandle | null>(null)
 
+  const activeChapterId = useMemo(() => {
+    if (!project) {
+      return ""
+    }
+
+    if (
+      project.activeChapterId &&
+      project.chapters.some((chapter) => chapter.id === project.activeChapterId)
+    ) {
+      return project.activeChapterId
+    }
+
+    const savedActiveId = workspaceSettings.ui.activeChapterId
+    if (
+      savedActiveId &&
+      project.chapters.some((chapter) => chapter.id === savedActiveId)
+    ) {
+      return savedActiveId
+    }
+
+    return project.activeChapterId
+  }, [project, workspaceSettings.ui.activeChapterId])
   const activeChapter = useMemo(
-    () => (project ? getActiveChapter(project) : undefined),
-    [project]
+    () =>
+      project
+        ? project.chapters.find((chapter) => chapter.id === activeChapterId)
+        : undefined,
+    [project, activeChapterId]
   )
   const selectedCharacter = useMemo(
     () =>
@@ -3627,17 +3651,22 @@ export function NovelWorkbench() {
     updateAndQueueSave({ memory: nextMemory })
   }
 
-  function selectChapter(activeChapterId: string) {
+  function selectChapter(chapterId: string) {
     if (isWriting) {
       toast("AI 续写中，暂时不能切换章节")
       return
     }
 
     // 获取当前实际的 activeChapterId
-    const currentActiveId = workspaceSettings.ui.activeChapterId || project?.activeChapterId || ""
-    const nextActiveChapterId = currentActiveId === activeChapterId ? "" : activeChapterId
+    const currentActiveId = activeChapterId
+    const nextActiveChapterId =
+      currentActiveId === chapterId ? "" : chapterId
     setMainTab("ai")
     updateProject({ activeChapterId: nextActiveChapterId })
+    void saveWorkspaceSettings({
+      ...workspaceSettings,
+      ui: { ...workspaceSettings.ui, activeChapterId: nextActiveChapterId },
+    }, false)
     const currentProject = useNovelStore.getState().project
     if (!currentProject) {
       return
@@ -3893,7 +3922,7 @@ export function NovelWorkbench() {
           >
             <ProjectPanel
               project={project!}
-              activeChapterId={workspaceSettings.ui.activeChapterId || project!.activeChapterId}
+              activeChapterId={activeChapterId}
               selectedChapterIds={selectedChapterIds}
               order={workspaceSettings.ui.chapterOrder}
               showChapterTitle={workspaceSettings.ui.showChapterTitle}
@@ -3903,13 +3932,7 @@ export function NovelWorkbench() {
               }
               isUploading={isUploading}
               isDeletingChapters={isDeletingChapters}
-              onSelect={(chapterId) => {
-                selectChapter(chapterId)
-                saveWorkspaceSettings({
-                  ...workspaceSettings,
-                  ui: { ...workspaceSettings.ui, activeChapterId: chapterId },
-                }, false)
-              }}
+              onSelect={selectChapter}
               onSelectionChange={setSelectedChapterIds}
               onUploadChapters={(chapterIds) => void uploadChapters(chapterIds)}
               onDeleteChapters={(chapterIds) => void deleteChapters(chapterIds)}
@@ -3976,7 +3999,6 @@ export function NovelWorkbench() {
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
                 onCompactMemory={() => void compactMemoryManually()}
-                onFormatSelected={() => void formatSelectedChapters()}
                 providers={settings.providers}
                 sceneProviderIds={settings.sceneProviderIds}
                 onRetryAgent={(agentId, providerId) =>
@@ -4821,42 +4843,14 @@ function AgentResultCard({
     return <div className="text-xs">{agent.detail || "执行失败"}</div>
   }
 
-  // formatCleanup agent 完成后显示还原/对比按钮
-  if (agent.id === "formatCleanup" && agent.status === "done" && hasOriginalContent) {
-    const result = agent.result as { chapterId?: string } | undefined
-    const chapterId = result?.chapterId
-    return (
-      <div className="flex flex-col gap-2">
-        <div className="text-xs">{agent.detail || "已完成"}</div>
-        {chapterId && (
-          <div className="flex gap-1 border-t border-border/50 pt-1">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 text-xs"
-              onClick={() => onRestore?.(chapterId)}
-            >
-              还原
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 text-xs"
-              onClick={() => onShowDiff?.(chapterId)}
-            >
-              对比
-            </Button>
-          </div>
-        )}
-      </div>
-    )
-  }
-
   if (!agent.result && !agent.request) {
     return <div className="text-xs">{agent.detail || "暂无结果"}</div>
   }
 
   const currentData = activeTab === "request" ? agent.request : agent.result
+  const isFormatCleanupDone = agent.id === "formatCleanup" && agent.status === "done"
+  const formatResult = isFormatCleanupDone ? agent.result as { chapterId?: string } | undefined : undefined
+  const formatChapterId = formatResult?.chapterId
 
   return (
     <div className="flex flex-col gap-2">
@@ -4923,6 +4917,26 @@ function AgentResultCard({
           </div>
         )}
       </div>
+      {isFormatCleanupDone && hasOriginalContent && formatChapterId && (
+        <div className="flex gap-1 border-t border-border/50 pt-1">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 text-xs"
+            onClick={() => onRestore?.(formatChapterId)}
+          >
+            还原
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 text-xs"
+            onClick={() => onShowDiff?.(formatChapterId)}
+          >
+            对比
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -5472,39 +5486,145 @@ function EditorPanel({
   activeChapter,
   isFormatting,
   onFormat,
+  onRestore,
+  onShowDiff,
+  hasOriginalContent,
+  onContentChange,
 }: {
   activeChapter?: NovelProject["chapters"][number]
   isFormatting: boolean
   onFormat: (chapterId: string) => void
+  onRestore?: (chapterId: string) => void
+  onShowDiff?: (chapterId: string) => void
+  hasOriginalContent?: boolean
+  onContentChange?: (chapterId: string, content: string) => void
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const autoScrollRef = useRef(true)
+  const [isEditing, setIsEditing] = useState(false)
+  const [editContent, setEditContent] = useState("")
+
+  useEffect(() => {
+    if (!scrollRef.current || !isFormatting) return
+
+    const el = scrollRef.current
+    if (autoScrollRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [activeChapter?.content, isFormatting])
+
+  function handleScroll() {
+    if (!scrollRef.current) return
+    const el = scrollRef.current
+    const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 50
+    autoScrollRef.current = isAtBottom
+  }
+
+  useEffect(() => {
+    autoScrollRef.current = true
+  }, [activeChapter?.id])
+
+  function handleCopy() {
+    if (!activeChapter) return
+    navigator.clipboard.writeText(activeChapter.content).then(() => {
+      toast.success("已复制到剪贴板")
+    })
+  }
+
+  function handleEditToggle() {
+    if (isEditing) {
+      if (activeChapter && onContentChange) {
+        onContentChange(activeChapter.id, editContent)
+      }
+      setIsEditing(false)
+    } else {
+      setEditContent(activeChapter?.content ?? "")
+      setIsEditing(true)
+    }
+  }
+
   if (!activeChapter) {
     return <section className="h-full" />
   }
 
   return (
     <section className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b px-4 py-2">
-        <Button
-          size="sm"
-          onClick={() => onFormat(activeChapter.id)}
-          disabled={isFormatting}
-        >
-          {isFormatting ? (
-            <Loader2Icon className="size-4 animate-spin" />
-          ) : (
-            <SparklesIcon className="size-4" />
+      <div className="flex items-center justify-between border-b px-4 py-2">
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-8"
+            onClick={() => onFormat(activeChapter.id)}
+            disabled={isFormatting}
+            title="整理格式"
+          >
+            {isFormatting ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : (
+              <SparklesIcon className="size-4" />
+            )}
+          </Button>
+          {hasOriginalContent && (
+            <>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8"
+                onClick={() => onRestore?.(activeChapter.id)}
+                title="还原格式"
+              >
+                <RefreshCwIcon className="size-4" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8"
+                onClick={() => onShowDiff?.(activeChapter.id)}
+                title="对比差异"
+              >
+                <SquareSplitVerticalIcon className="size-4" />
+              </Button>
+            </>
           )}
-          整理格式
-        </Button>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-8"
+            onClick={handleCopy}
+            title="复制内容"
+          >
+            <CopyIcon className="size-4" />
+          </Button>
+          <Button
+            size="icon"
+            variant={isEditing ? "secondary" : "ghost"}
+            className="size-8"
+            onClick={handleEditToggle}
+            title={isEditing ? "保存并预览" : "编辑"}
+          >
+            <FileTextIcon className="size-4" />
+          </Button>
+        </div>
       </div>
-      <ScrollArea className="flex-1">
-        <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
-          <h2 className="text-base font-medium">{activeChapter.title}</h2>
-          <p className="text-sm leading-7 whitespace-pre-wrap">
-            {activeChapter.content}
-          </p>
-        </article>
-      </ScrollArea>
+      {isEditing ? (
+        <Textarea
+          className="flex-1 resize-none rounded-none border-0 p-6 focus-visible:ring-0"
+          value={editContent}
+          onChange={(e) => setEditContent(e.target.value)}
+        />
+      ) : (
+        <ScrollArea className="flex-1" ref={scrollRef} onScroll={handleScroll}>
+          <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
+            <h2 className="text-base font-medium">{activeChapter.title}</h2>
+            <p className="text-sm leading-7 whitespace-pre-wrap">
+              {activeChapter.content}
+            </p>
+          </article>
+        </ScrollArea>
+      )}
     </section>
   )
 }
@@ -5527,7 +5647,6 @@ function AiPanel({
   onPauseAnalyze,
   onContinue,
   onCompactMemory,
-  onFormatSelected,
   providers,
   sceneProviderIds,
   onRetryAgent,
@@ -5556,7 +5675,6 @@ function AiPanel({
   onPauseAnalyze: () => void
   onContinue: () => void
   onCompactMemory: () => void
-  onFormatSelected: () => void
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
@@ -5683,24 +5801,6 @@ function AiPanel({
             >
               <BotIcon data-icon="inline-start" />
               搜刮 {manualAnalyzeCount} 章
-            </Button>
-            <Button
-              variant="outline"
-              disabled={
-                isAnalyzing ||
-                isWriting ||
-                isCompacting ||
-                isFormatting ||
-                selectedChapterCount === 0
-              }
-              onClick={onFormatSelected}
-            >
-              {isFormatting ? (
-                <Loader2Icon data-icon="inline-start" />
-              ) : (
-                <SparklesIcon data-icon="inline-start" />
-              )}
-              整理格式
             </Button>
           </div>
         </div>

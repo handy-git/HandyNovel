@@ -162,12 +162,10 @@ export async function streamFormatCleanup(
 
 function formatCleanupPrompt(chapter: FormatCleanupChapter) {
   return [
-    `章节标题：${chapter.title}`,
-    "",
     "以下是需要整理格式的章节内容：",
     "",
     chapter.content,
     "",
-    "请按照系统提示中的规则整理格式，只输出整理后的完整正文（包含章节标题），不要解释。",
+    "请按照系统提示中的规则整理格式，只输出整理后的正文，不要输出章节标题，不要解释。",
   ].join("\n")
 }
