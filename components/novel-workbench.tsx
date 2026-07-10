@@ -9,6 +9,7 @@ import {
   ArrowUpIcon,
   BanIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
   ChevronRightIcon,
   CheckCircle2Icon,
   CopyIcon,
@@ -36,7 +37,12 @@ import {
   UserIcon,
 } from "lucide-react"
 import Image from "next/image"
-import { JsonView, allExpanded, collapseAllNested } from "react-json-view-lite"
+import {
+  JsonView,
+  allExpanded,
+  collapseAllNested,
+  darkStyles,
+} from "react-json-view-lite"
 import "react-json-view-lite/dist/index.css"
 import {
   useEffect,
@@ -359,8 +365,8 @@ const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
     { value: "goldenFinger", label: "金手指", compact: false },
     { value: "worldbuilding", label: "世界观", compact: false },
     { value: "constraints", label: "约束", compact: false },
-    { value: "logs", label: "日志", compact: true },
-    { value: "facts", label: "事实", compact: true },
+    { value: "logs", label: "日志", compact: false },
+    { value: "facts", label: "事实", compact: false },
   ]
 
 const sceneOptions: Array<{
@@ -533,7 +539,7 @@ const defaultWorkspaceSettings: WorkspaceSettings = {
   },
   ui: {
     panelVisibility: defaultPanelVisibility,
-    mainNavExpanded: true,
+    mainNavExpanded: false,
   },
 }
 
@@ -4594,9 +4600,11 @@ function markAgentsRetrying(
 
 function AgentResultCard({ agent }: { agent: AnalysisAgentStatus }) {
   const [expanded, setExpanded] = useState(false)
+  const [activeTab, setActiveTab] = useState<"response" | "request">("response")
 
   function copyToClipboard() {
-    const text = agent.result ? JSON.stringify(agent.result, null, 2) : ""
+    const data = activeTab === "request" ? agent.request : agent.result
+    const text = data ? JSON.stringify(data, null, 2) : ""
     navigator.clipboard.writeText(text).then(() => {
       toast.success("已复制到剪贴板")
     })
@@ -4606,37 +4614,76 @@ function AgentResultCard({ agent }: { agent: AnalysisAgentStatus }) {
     return <div className="text-xs">{agent.detail || "执行失败"}</div>
   }
 
-  if (!agent.result) {
+  if (!agent.result && !agent.request) {
     return <div className="text-xs">{agent.detail || "暂无结果"}</div>
   }
 
+  const currentData = activeTab === "request" ? agent.request : agent.result
+
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between border-b pb-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium">响应结果</span>
+      <div className="flex items-center justify-between border-b border-border/50 pb-1">
+        <div className="flex gap-1">
           <button
             type="button"
-            className="rounded px-1.5 py-0.5 text-xs hover:bg-muted"
-            onClick={() => setExpanded(!expanded)}
+            className={cn(
+              "rounded px-2 py-0.5 text-xs",
+              activeTab === "response"
+                ? "bg-primary text-primary-foreground"
+                : "hover:bg-muted"
+            )}
+            onClick={() => setActiveTab("response")}
           >
-            {expanded ? "全部收起" : "全部展开"}
+            响应结果
+          </button>
+          <button
+            type="button"
+            className={cn(
+              "rounded px-2 py-0.5 text-xs",
+              activeTab === "request"
+                ? "bg-primary text-primary-foreground"
+                : "hover:bg-muted"
+            )}
+            onClick={() => setActiveTab("request")}
+          >
+            请求参数
           </button>
         </div>
-        <button
-          type="button"
-          className="rounded p-1 hover:bg-muted"
-          onClick={copyToClipboard}
-          title="复制"
-        >
-          <CopyIcon className="size-3" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            className="rounded p-1 hover:bg-muted"
+            onClick={() => setExpanded(!expanded)}
+            title={expanded ? "全部收起" : "全部展开"}
+          >
+            {expanded ? (
+              <ChevronUpIcon className="size-3" />
+            ) : (
+              <ChevronDownIcon className="size-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="rounded p-1 hover:bg-muted"
+            onClick={copyToClipboard}
+            title="复制"
+          >
+            <CopyIcon className="size-3" />
+          </button>
+        </div>
       </div>
       <div className="max-h-60 overflow-auto text-xs">
-        <JsonView
-          data={agent.result}
-          shouldExpandNode={expanded ? allExpanded : collapseAllNested}
-        />
+        {currentData ? (
+          <JsonView
+            data={currentData}
+            shouldExpandNode={expanded ? allExpanded : collapseAllNested}
+            style={darkStyles}
+          />
+        ) : (
+          <div className="text-muted-foreground">
+            {activeTab === "request" ? "暂无请求数据" : "暂无响应数据"}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -8654,6 +8701,7 @@ function FileExplorerPanel({
                     <JsonView
                       data={fileData}
                       shouldExpandNode={expanded ? allExpanded : collapseAllNested}
+                      style={darkStyles}
                     />
                   ) : (
                     <div className="text-xs text-muted-foreground">
