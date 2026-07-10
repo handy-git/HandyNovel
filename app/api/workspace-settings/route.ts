@@ -28,6 +28,9 @@ const workspaceSettingsSchema = z.object({
         memory: z.boolean(),
       }),
       mainNavExpanded: z.boolean(),
+      chapterOrder: z.enum(["asc", "desc"]).default("asc"),
+      showChapterTitle: z.boolean().default(true),
+      activeChapterId: z.string().default(""),
     })
     .optional(),
 })

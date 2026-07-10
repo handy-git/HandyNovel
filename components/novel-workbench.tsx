@@ -540,6 +540,9 @@ const defaultWorkspaceSettings: WorkspaceSettings = {
   ui: {
     panelVisibility: defaultPanelVisibility,
     mainNavExpanded: false,
+    chapterOrder: "asc",
+    showChapterTitle: true,
+    activeChapterId: "",
   },
 }
 
@@ -553,7 +556,7 @@ export function NovelWorkbench() {
   const [isMainNavExpanded, setIsMainNavExpanded] = useState(true)
   const [selectedCharacterId, setSelectedCharacterId] = useState("")
   const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([])
-  const [chapterOrder, setChapterOrder] = useState<"asc" | "desc">("asc")
+  const [chapterSearch, setChapterSearch] = useState("")
   const [settings, setSettings] = useState<AppSettings>(defaultSettings)
   const [modelStats, setModelStats] = useState<
     Record<string, ModelAnalysisStat>
@@ -2760,7 +2763,10 @@ export function NovelWorkbench() {
     }
 
     setIsWriting(true)
-    setChapterOrder("desc")
+    saveWorkspaceSettings({
+      ...workspaceSettings,
+      ui: { ...workspaceSettings.ui, chapterOrder: "desc" },
+    }, false)
     const total = Math.max(1, effectiveContinueChapterCount)
     setAnalysisProgress({ done: 0, total })
     setAnalysisActivity({
@@ -3748,20 +3754,38 @@ export function NovelWorkbench() {
           >
             <ProjectPanel
               project={project!}
-              activeChapterId={project!.activeChapterId}
+              activeChapterId={workspaceSettings.ui.activeChapterId || project!.activeChapterId}
               selectedChapterIds={selectedChapterIds}
-              order={chapterOrder}
+              order={workspaceSettings.ui.chapterOrder}
+              showChapterTitle={workspaceSettings.ui.showChapterTitle}
               activeTab={mainTab}
               isChapterSelectDisabled={
                 isWriting || isUploading || isDeletingChapters
               }
               isUploading={isUploading}
               isDeletingChapters={isDeletingChapters}
-              onSelect={selectChapter}
+              onSelect={(chapterId) => {
+                selectChapter(chapterId)
+                saveWorkspaceSettings({
+                  ...workspaceSettings,
+                  ui: { ...workspaceSettings.ui, activeChapterId: chapterId },
+                }, false)
+              }}
               onSelectionChange={setSelectedChapterIds}
               onUploadChapters={(chapterIds) => void uploadChapters(chapterIds)}
               onDeleteChapters={(chapterIds) => void deleteChapters(chapterIds)}
-              onOrderChange={setChapterOrder}
+              onOrderChange={(order) =>
+                saveWorkspaceSettings({
+                  ...workspaceSettings,
+                  ui: { ...workspaceSettings.ui, chapterOrder: order },
+                }, false)
+              }
+              onShowChapterTitleChange={(show) =>
+                saveWorkspaceSettings({
+                  ...workspaceSettings,
+                  ui: { ...workspaceSettings.ui, showChapterTitle: show },
+                }, false)
+              }
               onOpenWorkspace={() => void openProjectWorkspace()}
               onOpenSettings={() => setMainTab("settings")}
             />
@@ -4845,6 +4869,7 @@ function ProjectPanel({
   activeChapterId,
   selectedChapterIds,
   order,
+  showChapterTitle,
   activeTab,
   isChapterSelectDisabled,
   isUploading,
@@ -4854,6 +4879,7 @@ function ProjectPanel({
   onUploadChapters,
   onDeleteChapters,
   onOrderChange,
+  onShowChapterTitleChange,
   onOpenWorkspace,
   onOpenSettings,
 }: {
@@ -4861,6 +4887,7 @@ function ProjectPanel({
   activeChapterId: string
   selectedChapterIds: string[]
   order: "asc" | "desc"
+  showChapterTitle: boolean
   activeTab: MainTab
   isChapterSelectDisabled: boolean
   isUploading: boolean
@@ -4870,6 +4897,7 @@ function ProjectPanel({
   onUploadChapters: (chapterIds: string[]) => void
   onDeleteChapters: (chapterIds: string[]) => void
   onOrderChange: (order: "asc" | "desc") => void
+  onShowChapterTitleChange: (show: boolean) => void
   onOpenWorkspace: () => void
   onOpenSettings: () => void
 }) {
@@ -4878,12 +4906,19 @@ function ProjectPanel({
     y: number
     chapterId: string
   } | null>(null)
+  const [chapterSearch, setChapterSearch] = useState("")
   const wordCount = project.chapters.reduce(
     (sum, chapter) => sum + chapter.wordCount,
     0
   )
+
+  const filteredChapters = chapterSearch.trim()
+    ? project.chapters.filter((chapter) =>
+        chapter.title.toLowerCase().includes(chapterSearch.toLowerCase())
+      )
+    : project.chapters
   const chapters =
-    order === "asc" ? project.chapters : [...project.chapters].reverse()
+    order === "asc" ? filteredChapters : [...filteredChapters].reverse()
   const selectedIds = new Set(selectedChapterIds)
   const sourceChapterCount =
     project.sourceChapterCount ?? project.chapters.length
@@ -5002,39 +5037,51 @@ function ProjectPanel({
             本地
           </Button>
         </div>
-        <Alert>
-          <BookOpenIcon />
-          <AlertTitle>项目状态</AlertTitle>
-          <AlertDescription>
-            {project.memory.summary || "等待 AI 搜刮后生成项目记忆。"}
-          </AlertDescription>
-        </Alert>
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex items-center justify-between gap-2 border-b p-2">
-          <Field orientation="horizontal">
-            <FieldTitle>章节</FieldTitle>
-            <FieldDescription>
-              {order === "asc" ? "正序" : "倒序"}
-            </FieldDescription>
-          </Field>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onOrderChange(order === "asc" ? "desc" : "asc")}
-          >
-            {order === "asc" ? (
-              <ArrowDownIcon data-icon="inline-start" />
-            ) : (
-              <ArrowUpIcon data-icon="inline-start" />
-            )}
-            {order === "asc" ? "倒序" : "正序"}
-          </Button>
+        <div className="flex flex-col gap-2 border-b p-2">
+          <div className="flex items-center gap-1">
+            <Input
+              placeholder="搜索章节..."
+              value={chapterSearch}
+              onChange={(e) => setChapterSearch(e.target.value)}
+              className="h-8 flex-1"
+            />
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-8 shrink-0"
+              onClick={() => onShowChapterTitleChange(!showChapterTitle)}
+              title={showChapterTitle ? "只显示章节号" : "显示完整标题"}
+            >
+              {showChapterTitle ? (
+                <EyeIcon className="size-3.5" />
+              ) : (
+                <EyeOffIcon className="size-3.5" />
+              )}
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-8 shrink-0"
+              onClick={() => onOrderChange(order === "asc" ? "desc" : "asc")}
+              title={order === "asc" ? "切换为倒序" : "切换为正序"}
+            >
+              {order === "asc" ? (
+                <ArrowDownIcon className="size-3.5" />
+              ) : (
+                <ArrowUpIcon className="size-3.5" />
+              )}
+            </Button>
+          </div>
         </div>
         <div className="flex flex-col gap-1 p-2">
           {chapters.map((chapter) => {
             const isContinuedChapter = chapter.index > sourceChapterCount
+            const displayTitle = showChapterTitle
+              ? chapter.title
+              : chapter.title.match(/^(第[零〇一二两三四五六七八九十百千万\d]+[章节回卷集部篇])/)?.[1] || chapter.title
             return (
               <Button
                 key={chapter.id}
@@ -5048,8 +5095,8 @@ function ProjectPanel({
                 onClick={(event) => selectChapterItem(chapter.id, event)}
                 onContextMenu={(event) => openChapterMenu(chapter.id, event)}
               >
-                <span className="min-w-0 flex-1 truncate text-left">
-                  {chapter.title}
+                <span className="min-w-0 flex-1 truncate text-left" title={chapter.title}>
+                  {displayTitle}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
                   {isContinuedChapter ? (

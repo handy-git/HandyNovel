@@ -74,6 +74,9 @@ export type WorkspaceUiSettings = {
     memory: boolean
   }
   mainNavExpanded: boolean
+  chapterOrder: "asc" | "desc"
+  showChapterTitle: boolean
+  activeChapterId: string
 }
 
 export type UploadSettings = {
@@ -461,6 +464,9 @@ function normalizeWorkspaceUi(
       memory: hasVisiblePanel ? memory : true,
     },
     mainNavExpanded: ui?.mainNavExpanded ?? true,
+    chapterOrder: ui?.chapterOrder ?? "asc",
+    showChapterTitle: ui?.showChapterTitle ?? true,
+    activeChapterId: ui?.activeChapterId ?? "",
   }
 }
 
