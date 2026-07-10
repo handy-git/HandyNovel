@@ -169,6 +169,8 @@ type MainTab =
   | "worldbuilding"
   | "constraints"
   | "analysis"
+  | "logs"
+  | "facts"
   | "settings"
 type SettingsTab =
   "models" | "scenes" | "prompts" | "analyze" | "writing" | "webdav"
@@ -357,6 +359,8 @@ const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
     { value: "goldenFinger", label: "金手指", compact: false },
     { value: "worldbuilding", label: "世界观", compact: false },
     { value: "constraints", label: "约束", compact: false },
+    { value: "logs", label: "日志", compact: true },
+    { value: "facts", label: "事实", compact: true },
   ]
 
 const sceneOptions: Array<{
@@ -3914,6 +3918,20 @@ export function NovelWorkbench() {
                 onPatch={(index, patch) =>
                   patchMemoryItem("constraints", index, patch)
                 }
+              />
+            ) : null}
+            {mainTab === "logs" ? (
+              <FileExplorerPanel
+                title="日志"
+                description="查看搜刮和续写的详细日志"
+                apiPath="/api/logs"
+              />
+            ) : null}
+            {mainTab === "facts" ? (
+              <FileExplorerPanel
+                title="事实"
+                description="查看抽取的章节事实数据"
+                apiPath="/api/facts"
               />
             ) : null}
           </ResizablePanel>
@@ -8477,5 +8495,181 @@ function PromptFields({
         </Field>
       ))}
     </FieldGroup>
+  )
+}
+
+type FileEntry = {
+  name: string
+  path: string
+  isDirectory: boolean
+}
+
+function FileExplorerPanel({
+  title,
+  description,
+  apiPath,
+}: {
+  title: string
+  description: string
+  apiPath: string
+}) {
+  const [files, setFiles] = useState<FileEntry[]>([])
+  const [selectedFile, setSelectedFile] = useState<string>("")
+  const [fileData, setFileData] = useState<unknown>(null)
+  const [loading, setLoading] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    void loadFiles()
+  }, [apiPath])
+
+  async function loadFiles() {
+    try {
+      const response = await fetch(apiPath)
+      const data = (await response.json()) as { files?: FileEntry[] }
+      setFiles(data.files ?? [])
+    } catch {
+      setFiles([])
+    }
+  }
+
+  async function loadFileContent(filePath: string) {
+    setLoading(true)
+    setSelectedFile(filePath)
+    setFileData(null)
+
+    try {
+      const response = await fetch(`${apiPath}?path=${encodeURIComponent(filePath)}`)
+      const data = (await response.json()) as { data?: unknown }
+      setFileData(data.data ?? null)
+    } catch {
+      setFileData(null)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function copyToClipboard() {
+    const text = fileData ? JSON.stringify(fileData, null, 2) : ""
+    navigator.clipboard.writeText(text).then(() => {
+      toast.success("已复制到剪贴板")
+    })
+  }
+
+  const directories = files.filter((f) => f.isDirectory)
+  const selectedDir = selectedFile.split("/")[0]
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="border-b p-4">
+        <h3 className="text-sm font-medium">{title}</h3>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+      <ResizablePanelGroup orientation="horizontal" className="flex-1">
+        <ResizablePanel defaultSize={20} minSize={15}>
+          <ScrollArea className="h-full">
+            <div className="p-2">
+              {directories.map((dir) => (
+                <div key={dir.path}>
+                  <div className="rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground">
+                    {dir.name}
+                  </div>
+                  <div className="ml-2">
+                    {files
+                      .filter(
+                        (f) =>
+                          !f.isDirectory && f.path.startsWith(dir.path + "/")
+                      )
+                      .map((file) => (
+                        <button
+                          key={file.path}
+                          type="button"
+                          className={cn(
+                            "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                            selectedFile === file.path &&
+                              "bg-muted font-medium"
+                          )}
+                          onClick={() => void loadFileContent(file.path)}
+                        >
+                          {file.name}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              ))}
+              {files.filter((f) => !f.isDirectory).length > 0 &&
+              directories.length === 0 ? (
+                <div>
+                  {files
+                    .filter((f) => !f.isDirectory)
+                    .map((file) => (
+                      <button
+                        key={file.path}
+                        type="button"
+                        className={cn(
+                          "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                          selectedFile === file.path && "bg-muted font-medium"
+                        )}
+                        onClick={() => void loadFileContent(file.path)}
+                      >
+                        {file.name}
+                      </button>
+                    ))}
+                </div>
+              ) : null}
+            </div>
+          </ScrollArea>
+        </ResizablePanel>
+        <ResizableHandle />
+        <ResizablePanel defaultSize={80}>
+          <div className="flex h-full flex-col">
+            {selectedFile ? (
+              <>
+                <div className="flex items-center justify-between border-b px-4 py-2">
+                  <span className="text-xs font-medium">{selectedFile}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="rounded px-1.5 py-0.5 text-xs hover:bg-muted"
+                      onClick={() => setExpanded(!expanded)}
+                    >
+                      {expanded ? "收起" : "展开"}
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded p-1 hover:bg-muted"
+                      onClick={copyToClipboard}
+                      title="复制"
+                    >
+                      <CopyIcon className="size-3" />
+                    </button>
+                  </div>
+                </div>
+                <ScrollArea className="flex-1 p-4">
+                  {loading ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2Icon className="size-6 animate-spin text-muted-foreground" />
+                    </div>
+                  ) : fileData ? (
+                    <JsonView
+                      data={fileData}
+                      shouldExpandNode={expanded ? allExpanded : collapseAllNested}
+                    />
+                  ) : (
+                    <div className="text-xs text-muted-foreground">
+                      无数据
+                    </div>
+                  )}
+                </ScrollArea>
+              </>
+            ) : (
+              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
+                选择文件查看内容
+              </div>
+            )}
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    </div>
   )
 }

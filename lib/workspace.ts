@@ -529,3 +529,80 @@ function normalizeLogError(error: unknown) {
 
   return error
 }
+
+export type FileEntry = {
+  name: string
+  path: string
+  isDirectory: boolean
+}
+
+export async function listLogFiles(): Promise<FileEntry[]> {
+  const root = await getWorkspaceRoot()
+  const logDir = path.join(root, "日志")
+
+  if (!(await fs.pathExists(logDir))) {
+    return []
+  }
+
+  const entries = await fs.readdir(logDir, { withFileTypes: true })
+  const result: FileEntry[] = []
+
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      const subDir = path.join(logDir, entry.name)
+      const subEntries = await fs.readdir(subDir, { withFileTypes: true })
+      const files: FileEntry[] = []
+
+      for (const subEntry of subEntries) {
+        if (subEntry.isFile() && subEntry.name.endsWith(".json")) {
+          files.push({
+            name: subEntry.name,
+            path: path.join(entry.name, subEntry.name),
+            isDirectory: false,
+          })
+        }
+      }
+
+      if (files.length > 0) {
+        result.push({
+          name: entry.name,
+          path: entry.name,
+          isDirectory: true,
+        })
+        result.push(...files)
+      }
+    }
+  }
+
+  return result
+}
+
+export async function listFactFiles(): Promise<FileEntry[]> {
+  const root = await getWorkspaceRoot()
+  const factDir = path.join(root, "事实")
+
+  if (!(await fs.pathExists(factDir))) {
+    return []
+  }
+
+  const entries = await fs.readdir(factDir, { withFileTypes: true })
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => ({
+      name: entry.name,
+      path: entry.name,
+      isDirectory: false,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function readJsonFile(filePath: string): Promise<unknown> {
+  const root = await getWorkspaceRoot()
+  const fullPath = path.join(root, filePath)
+
+  if (!(await fs.pathExists(fullPath))) {
+    throw new Error("File not found")
+  }
+
+  return fs.readJson(fullPath)
+}
