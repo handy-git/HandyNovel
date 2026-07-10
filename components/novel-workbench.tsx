@@ -8019,7 +8019,9 @@ function SettingsPanel({
                         }}
                         className={cn(
                           "flex items-center gap-2 rounded-md border p-4",
-                          active ? "bg-secondary" : "bg-background",
+                          active
+                            ? "bg-secondary ring-1 ring-ring"
+                            : "bg-background",
                           draggingProviderId === item.id ? "opacity-60" : "",
                           dragOverProviderId === item.id &&
                             draggingProviderId !== item.id
