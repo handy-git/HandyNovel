@@ -7063,7 +7063,7 @@ function MemoryList({
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(180px,0.85fr)_minmax(220px,1fr)] overflow-hidden rounded-lg border">
+        <div className="grid min-h-0 grid-cols-[1fr_4fr] overflow-hidden rounded-lg border">
       <ScrollArea className="min-h-0 border-r">
         <div className="flex flex-col gap-1 p-2">
           {items.map((item, index) => (
@@ -7218,7 +7218,7 @@ function CharacterPanel({
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="grid min-h-0 grid-cols-[minmax(180px,0.8fr)_minmax(220px,1fr)]">
+        <div className="grid min-h-0 grid-cols-[1fr_4fr]">
           <ScrollArea className="min-h-0 border-r">
             <div className="flex flex-col gap-2 p-3">
               {characters.map((character) => (
