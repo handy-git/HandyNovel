@@ -23,6 +23,7 @@ export type SceneKey =
   | "continueDraft"
   | "continueReview"
   | "continueRevise"
+  | "formatCleanup"
 
 export type WebDAVConfig = {
   enabled: boolean
@@ -98,6 +99,7 @@ export const sceneKeys: SceneKey[] = [
   "continueDraft",
   "continueReview",
   "continueRevise",
+  "formatCleanup",
 ]
 
 export const defaultPrompts: Record<SceneKey, string> = {
@@ -123,6 +125,8 @@ export const defaultPrompts: Record<SceneKey, string> = {
     "检查下一章草稿是否承接上下文和章节计划。不要重写正文，只指出严重断层、设定冲突、跑偏、字数不足或分段问题。",
   continueRevise:
     "根据自检意见修订下一章，只修严重问题。保留原草稿中可用的场景和表达，继续遵守章节计划和项目设定。",
+  formatCleanup:
+    "你是小说格式整理助手。\n\n你的任务是整理小说章节排版，使其符合标准网文阅读格式。\n\n规则：\n\n1. 不修改原文任何内容。\n   - 不新增文字。\n   - 不删除文字。\n   - 不改写句子。\n   - 不修改标点符号。\n   - 仅允许调整换行、段落和多余空格。\n\n2. 保持章节标题完全不变。\n   - 不修改章节名称。\n   - 不修改章节编号。\n   - 不修改标题中的符号。\n\n3. 段落格式：\n   - 普通叙述段落之间空一行。\n   - 去除连续多余空行。\n   - 去除段首、段尾多余空格。\n\n4. 对话格式：\n   - 将明显独立的角色对话单独成段。\n   - 连续不同角色的对话分别作为独立段落。\n   - 不拆分原本属于同一句话的对白结构。\n\n5. 场景切换：\n   - 仅根据原文已有明显场景、时间、地点转换调整空行。\n   - 不自行增加剧情分隔。\n\n6. 保留原文结构：\n   - 保留心理描写、旁白、动作描写。\n   - 心理活动和旁白可以合并为同一段。\n   - 叙述内容与对话保持分离。\n\n7. 输出要求：\n   - 只输出整理后的完整正文。\n   - 不输出说明。\n   - 不输出 Markdown 标记。\n   - 不添加任何总结。\n\n如果无法判断是否需要调整，则保持原格式。",
 }
 
 /** 各场景默认温度值 - 根据功能特性设置 */
@@ -138,6 +142,7 @@ export const defaultTemperatures: Record<SceneKey, number> = {
   continueDraft: 0.75,    // 正文续写：需要较高创造性
   continueReview: 0.2,    // 续写自检：需要稳定性
   continueRevise: 0.55,   // 续写修订：需要一定创造性
+  formatCleanup: 0.3,     // 格式整理：需要稳定性
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -269,6 +274,7 @@ function defaultSettings(): AppSettings {
       continueDraft: "默认模型",
       continueReview: "默认模型",
       continueRevise: "默认模型",
+      formatCleanup: "默认模型",
     },
     prompts: defaultPrompts,
     recentChapterCount: 3,

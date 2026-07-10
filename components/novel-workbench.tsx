@@ -78,6 +78,7 @@ import type {
   WorkspaceSettings,
   WorkspaceUiSettings,
 } from "@/lib/app-settings"
+import { defaultPrompts, defaultTemperatures } from "@/lib/app-settings"
 import type { ModelAnalysisStat } from "@/lib/model-stats"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -429,6 +430,11 @@ const sceneOptions: Array<{
     label: "续写修订 Agent",
     description: "仅在自检发现严重问题时修订正文。",
   },
+  {
+    key: "formatCleanup",
+    label: "格式整理 Agent",
+    description: "整理章节格式，不修改内容。",
+  },
 ]
 
 const promptOptions = sceneOptions.map(({ key, label, description }) => ({
@@ -461,31 +467,9 @@ const defaultSettings: AppSettings = {
     continueDraft: "默认模型",
     continueReview: "默认模型",
     continueRevise: "默认模型",
+    formatCleanup: "默认模型",
   },
-  prompts: {
-    factExtract:
-      "你是小说批次事实抽取 Agent。你的任务是把当前批次章节整理成结构化事实包 ChapterFact，供后续剧情、时间线、角色、设定、风格 Agent 分析使用。只基于原文内容抽取事实，不要脑补、不要续写、不要评价文本质量、不要替后续 Agent 做长期价值判断。宁可保留较多事实，也不要提前删掉可能影响后续续写的信息。如果信息不确定，请在 warnings 中说明，不要强行确认。输出 JSON，不要解释。",
-    plotAnalyze:
-      "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
-    timelineAnalyze:
-      "只分析时间线节点、事件顺序、阶段变化和因果承接。不要输出大纲、角色、风格或设定。",
-    characterAnalyze:
-      "只分析角色身份、别名、关系、动机、能力和状态变化。优先复用已有角色，不确定时在 notes 中说明。",
-    settingAnalyze:
-      "只分析伏笔、金手指、世界观和续写约束。保留会影响后续剧情的规则、能力、势力、限制和未解悬念。",
-    styleAnalyze:
-      "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
-    memoryCompact:
-      "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
-    continuePlan:
-      "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
-    continueDraft:
-      "根据章节计划和续写上下文写下一章正文。正文必须是具体场景推进，有动作、对话、心理和信息变化，不要写成大纲或总结。",
-    continueReview:
-      "检查下一章草稿是否承接上下文和章节计划。不要重写正文，只指出严重断层、设定冲突、跑偏、字数不足或分段问题。",
-    continueRevise:
-      "根据自检意见修订下一章，只修严重问题。保留原草稿中可用的场景和表达，继续遵守章节计划和项目设定。",
-  },
+  prompts: defaultPrompts,
   recentChapterCount: 3,
   targetWords: 3000,
   continueChapterCount: 1,
@@ -508,19 +492,7 @@ const defaultSettings: AppSettings = {
 
 const defaultWorkspaceSettings: WorkspaceSettings = {
   prompts: defaultSettings.prompts,
-  temperatures: {
-    factExtract: 0.1,
-    plotAnalyze: 0.2,
-    timelineAnalyze: 0.2,
-    characterAnalyze: 0.2,
-    settingAnalyze: 0.2,
-    styleAnalyze: 0.3,
-    memoryCompact: 0.2,
-    continuePlan: 0.35,
-    continueDraft: 0.75,
-    continueReview: 0.2,
-    continueRevise: 0.55,
-  },
+  temperatures: defaultTemperatures,
   recentChapterCount: defaultSettings.recentChapterCount,
   targetWords: defaultSettings.targetWords,
   continueChapterCount: defaultSettings.continueChapterCount,
@@ -592,6 +564,7 @@ export function NovelWorkbench() {
     Partial<Record<ChapterAgentKey, string[]>>
   >({})
   const [isWriting, setIsWriting] = useState(false)
+  const [isFormatting, setIsFormatting] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isDeletingChapters, setIsDeletingChapters] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -2737,6 +2710,137 @@ export function NovelWorkbench() {
     }
   }
 
+  async function formatSelectedChapters() {
+    if (!project || selectedChapterIds.length === 0) {
+      toast.error("未选择任何章节")
+      return
+    }
+
+    if (isFormatting || isAnalyzing || isWriting || isCompacting) {
+      return
+    }
+
+    setIsFormatting(true)
+    const chaptersToFormat = project.chapters.filter((chapter) =>
+      selectedChapterIds.includes(chapter.id)
+    )
+    const total = chaptersToFormat.length
+    setAnalysisProgress({ done: 0, total })
+    setAnalysisActivity({
+      status: "running",
+      currentTitle: "整理格式",
+      currentChapterIndex: 0,
+      startedAt: Date.now(),
+      chapterStartedAt: Date.now(),
+      inputTokens: 0,
+      outputTokens: 0,
+      runStats: createEmptyRunStats(),
+      agents: [],
+      chapters: [],
+      compactions: [],
+      lastHighlights: [],
+      logName: "",
+    })
+
+    let current = project
+
+    try {
+      for (let index = 0; index < chaptersToFormat.length; index += 1) {
+        const chapter = chaptersToFormat[index]
+        setAnalysisActivity((activity) => ({
+          ...activity,
+          currentTitle: chapter.title,
+          currentChapterIndex: chapter.index,
+          chapterStartedAt: Date.now(),
+        }))
+
+        const formatted = await formatSingleChapter(chapter)
+        current = updateChapterContent(current, chapter.id, {
+          content: formatted,
+        })
+        current = await saveProject(current, false)
+        setProject(current)
+        setAnalysisProgress({ done: index + 1, total })
+      }
+
+      setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
+      toast.success(`已整理 ${total} 章格式`)
+    } catch (error) {
+      setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
+      toast.error(
+        error instanceof Error ? error.message : "格式整理失败"
+      )
+    } finally {
+      setIsFormatting(false)
+    }
+  }
+
+  async function formatSingleChapter(
+    chapter: NovelProject["chapters"][number]
+  ): Promise<string> {
+    const response = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "formatCleanup",
+        chapter: {
+          id: chapter.id,
+          title: chapter.title,
+          content: chapter.content,
+        },
+        providerOverrideId:
+          settings.sceneProviderIds.formatCleanup,
+      }),
+    })
+
+    if (!response.ok) {
+      const message = await readResponseError(response)
+      throw new Error(message || "格式整理失败")
+    }
+    if (!response.body) {
+      throw new Error("empty stream")
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    let content = ""
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+
+      for (const line of lines) {
+        if (!line.trim()) {
+          continue
+        }
+        try {
+          const event = JSON.parse(line)
+
+          if (event.type === "delta" && event.content) {
+            content += event.content
+          }
+          if (event.type === "error") {
+            throw new Error(event.error || "格式整理失败")
+          }
+        } catch {
+          // ignore parse errors
+        }
+      }
+    }
+
+    if (!content.trim()) {
+      throw new Error("格式整理返回空内容")
+    }
+
+    return content
+  }
+
   async function analyzeRecentChaptersBeforeContinue(current: NovelProject) {
     if (!effectiveAutoAnalyzeRecentChapters) {
       return current
@@ -3751,6 +3855,7 @@ export function NovelWorkbench() {
                 isAnalyzeStopping={isAnalyzeStopping}
                 isCompacting={isCompacting}
                 isWriting={isWriting}
+                isFormatting={isFormatting}
                 analysisProgress={analysisProgress}
                 analysisActivity={analysisActivity}
                 analysisError={analysisError}
@@ -3758,10 +3863,12 @@ export function NovelWorkbench() {
                 canContinue={
                   hasAnalyzedChapters || effectiveAutoAnalyzeRecentChapters
                 }
+                selectedChapterCount={selectedChapterIds.length}
                 onAnalyze={() => void analyzeChapters()}
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
                 onCompactMemory={() => void compactMemoryManually()}
+                onFormatSelected={() => void formatSelectedChapters()}
                 providers={settings.providers}
                 sceneProviderIds={settings.sceneProviderIds}
                 onRetryAgent={(agentId, providerId) =>
@@ -4911,8 +5018,8 @@ function ProjectPanel({
     }
 
     // 如果点击已选中的章节，取消选择
-    if (chapterId === activeChapterId) {
-      onSelectionChange([])
+    if (selectedIds.has(chapterId)) {
+      onSelectionChange(selectedChapterIds.filter((id) => id !== chapterId))
       onSelect(chapterId)
       return
     }
@@ -5160,15 +5267,18 @@ function AiPanel({
   isAnalyzeStopping,
   isCompacting,
   isWriting,
+  isFormatting,
   analysisProgress,
   analysisActivity,
   analysisError,
   modelStats,
   canContinue,
+  selectedChapterCount,
   onAnalyze,
   onPauseAnalyze,
   onContinue,
   onCompactMemory,
+  onFormatSelected,
   providers,
   sceneProviderIds,
   onRetryAgent,
@@ -5183,15 +5293,18 @@ function AiPanel({
   isAnalyzeStopping: boolean
   isCompacting: boolean
   isWriting: boolean
+  isFormatting: boolean
   analysisProgress: { done: number; total: number }
   analysisActivity: AnalysisActivity
   analysisError: AnalysisError | null
   modelStats: Record<string, ModelAnalysisStat>
   canContinue: boolean
+  selectedChapterCount: number
   onAnalyze: () => void
   onPauseAnalyze: () => void
   onContinue: () => void
   onCompactMemory: () => void
+  onFormatSelected: () => void
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
@@ -5315,6 +5428,24 @@ function AiPanel({
             >
               <BotIcon data-icon="inline-start" />
               搜刮 {manualAnalyzeCount} 章
+            </Button>
+            <Button
+              variant="outline"
+              disabled={
+                isAnalyzing ||
+                isWriting ||
+                isCompacting ||
+                isFormatting ||
+                selectedChapterCount === 0
+              }
+              onClick={onFormatSelected}
+            >
+              {isFormatting ? (
+                <Loader2Icon data-icon="inline-start" />
+              ) : (
+                <SparklesIcon data-icon="inline-start" />
+              )}
+              整理格式{selectedChapterCount > 0 ? ` (${selectedChapterCount})` : ""}
             </Button>
           </div>
         </div>
@@ -5611,6 +5742,7 @@ function AiPanel({
               isAnalyzeStopping={isAnalyzeStopping}
               isCompacting={isCompacting}
               isWriting={isWriting}
+              isFormatting={isFormatting}
               progress={analysisProgress}
               activity={analysisActivity}
               error={analysisError}
@@ -5635,6 +5767,7 @@ function AiRunPanel({
   isAnalyzeStopping,
   isCompacting,
   isWriting,
+  isFormatting,
   progress,
   activity,
   error,
@@ -5651,6 +5784,7 @@ function AiRunPanel({
   isAnalyzeStopping: boolean
   isCompacting: boolean
   isWriting: boolean
+  isFormatting: boolean
   progress: { done: number; total: number }
   activity: AnalysisActivity
   error: AnalysisError | null
@@ -5667,22 +5801,25 @@ function AiRunPanel({
     isAnalyzing ||
     isCompacting ||
     isWriting ||
+    isFormatting ||
     activity.status === "stopping" ||
     Boolean(error?.nextRetryAt)
   const percent = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0
-  const statusLabel = isWriting
-    ? "续写中"
-    : isCompacting
-      ? "梳理中"
-      : isAnalyzeStopping || activity.status === "stopping"
-        ? "暂停中"
-        : isAnalyzing
-          ? "搜刮中"
-          : activity.status === "done"
-            ? "已完成"
-            : "待命"
+  const statusLabel = isFormatting
+    ? "整理中"
+    : isWriting
+      ? "续写中"
+      : isCompacting
+        ? "梳理中"
+        : isAnalyzeStopping || activity.status === "stopping"
+          ? "暂停中"
+          : isAnalyzing
+            ? "搜刮中"
+            : activity.status === "done"
+              ? "已完成"
+              : "待命"
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
     : `已分析 ${project.memory.analyzedChapterIds.length} 章`
@@ -5702,7 +5839,7 @@ function AiRunPanel({
   }, [active])
 
   return (
-    <Card className="min-h-72">
+    <Card className="min-h-72 overflow-visible">
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -6292,7 +6429,7 @@ function AgentProgressList({
                   </button>
                   {agent.status !== "running" &&
                   openResultAgentId === agent.id ? (
-                    <span className="absolute right-0 bottom-full z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
+                    <span className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[min(24rem,calc(100vh-10rem))] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
                       <AgentResultCard agent={agent} />
                     </span>
                   ) : null}

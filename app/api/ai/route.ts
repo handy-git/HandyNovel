@@ -10,6 +10,7 @@ import {
   callContinuation,
   streamContinuation,
 } from "@/lib/ai/agents/continuation"
+import { streamFormatCleanup } from "@/lib/ai/agents/format-cleanup"
 import { callMemoryCompact } from "@/lib/ai/agents/memory-compact"
 import {
   mockContinue,
@@ -19,12 +20,17 @@ import {
 import { appendAnalyzeLog } from "@/lib/workspace"
 
 const requestSchema = z.object({
-  mode: z.enum(["analyze", "chapterAnalyze", "continue", "memoryCompact"]),
+  mode: z.enum(["analyze", "chapterAnalyze", "continue", "memoryCompact", "formatCleanup"]),
   project: projectPayloadSchema.optional(),
   stream: z.boolean().optional(),
   agents: z.array(z.enum(chapterAgentKeys)).optional(),
   agentResults: z.record(z.string(), z.unknown()).optional(),
   providerOverrideId: z.string().optional(),
+  chapter: z.object({
+    id: z.string(),
+    title: z.string(),
+    content: z.string(),
+  }).optional(),
 })
 
 export async function POST(request: Request) {
@@ -38,6 +44,13 @@ export async function POST(request: Request) {
   const mode =
     parsed.data.mode === "analyze" ? "chapterAnalyze" : parsed.data.mode
   const { project } = parsed.data
+
+  if (mode === "formatCleanup" && parsed.data.chapter) {
+    return streamFormatCleanup(
+      parsed.data.chapter,
+      parsed.data.providerOverrideId
+    )
+  }
 
   if (mode === "continue" && parsed.data.stream) {
     return streamContinuation(project, parsed.data.providerOverrideId)
