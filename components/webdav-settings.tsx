@@ -82,6 +82,8 @@ export function WebDAVSettings({
     }
   }
 
+  const [syncProgress, setSyncProgress] = useState<{ fileName: string; fileCount: number } | null>(null)
+
   async function startSync() {
     if (!hasWebDAVConfig(webdav)) {
       toast.error("请先配置 WebDAV")
@@ -89,6 +91,7 @@ export function WebDAVSettings({
     }
 
     setIsSyncing(true)
+    setSyncProgress(null)
 
     try {
       const res = await fetch("/api/webdav-sync", {
@@ -96,32 +99,70 @@ export function WebDAVSettings({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ webdav: getWebDAVRequestConfig(webdav) }),
       })
-      const data = await res.json()
 
-      if (data.success) {
-        toast.success(data.message)
-        onSyncStateChange({
-          lastSyncTime: data.timestamp,
-          lastSyncStatus: "success",
-          lastSyncMessage: data.message,
-        })
-      } else {
-        toast.error(data.message)
-        onSyncStateChange({
-          ...syncState,
-          lastSyncStatus: "error",
-          lastSyncMessage: data.message,
-        })
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.message || "同步失败")
       }
-    } catch {
-      toast.error("同步失败")
+
+      if (!res.body) {
+        throw new Error("empty stream")
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split("\n")
+        buffer = lines.pop() ?? ""
+
+        for (const line of lines) {
+          if (!line.trim()) continue
+
+          try {
+            const event = JSON.parse(line)
+
+            if (event.type === "progress") {
+              setSyncProgress({
+                fileName: event.fileName,
+                fileCount: event.fileCount,
+              })
+            }
+
+            if (event.type === "done") {
+              toast.success(event.message)
+              onSyncStateChange({
+                lastSyncTime: event.timestamp,
+                lastSyncStatus: "success",
+                lastSyncMessage: event.message,
+              })
+            }
+
+            if (event.type === "error") {
+              throw new Error(event.message || "同步失败")
+            }
+          } catch (e) {
+            if (e instanceof SyntaxError) continue
+            throw e
+          }
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "同步失败"
+      toast.error(message)
       onSyncStateChange({
         ...syncState,
         lastSyncStatus: "error",
-        lastSyncMessage: "同步请求失败",
+        lastSyncMessage: message,
       })
     } finally {
       setIsSyncing(false)
+      setSyncProgress(null)
     }
   }
 
@@ -240,6 +281,18 @@ export function WebDAVSettings({
                 )}
                 {isSyncing ? "正在同步..." : "立即同步"}
               </Button>
+
+              {isSyncing && syncProgress && (
+                <div className="mt-2 rounded-md border bg-muted/50 p-3 text-sm">
+                  <div className="flex items-center gap-2">
+                    <Loader2Icon className="size-4 animate-spin" />
+                    <span>正在同步... ({syncProgress.fileCount} 文件)</span>
+                  </div>
+                  <div className="mt-1 truncate text-xs text-muted-foreground">
+                    当前：{syncProgress.fileName}
+                  </div>
+                </div>
+              )}
             </div>
           </FieldGroup>
         </CardContent>

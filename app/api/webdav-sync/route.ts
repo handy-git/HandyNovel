@@ -13,6 +13,10 @@ const webdavSchema = z.object({
   password: z.string(),
 })
 
+function toNdjson(items: unknown[]) {
+  return `${items.map((item) => JSON.stringify(item)).join("\n")}\n`
+}
+
 export async function POST(request: Request) {
   const settings = await getAppSettings()
   const json = await readJson(request)
@@ -58,50 +62,75 @@ export async function POST(request: Request) {
     },
   })
 
-  try {
-    const result = await syncWorkspace(
-      webdav,
-      workspaceState.workspacePath,
-      workspaceName
-    )
+  const encoder = new TextEncoder()
+  let fileCount = 0
 
-    await saveAppSettings({
-      ...settings,
-      webdav,
-      webdavSync: {
-        lastSyncTime: result.timestamp,
-        lastSyncStatus: result.success ? "success" : "error",
-        lastSyncMessage: result.message,
-      },
-    })
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        const result = await syncWorkspace(
+          webdav,
+          workspaceState.workspacePath,
+          workspaceName,
+          (fileName) => {
+            fileCount++
+            controller.enqueue(
+              encoder.encode(
+                toNdjson([{ type: "progress", fileName, fileCount }])
+              )
+            )
+          }
+        )
 
-    return NextResponse.json(result)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "同步失败"
+        await saveAppSettings({
+          ...settings,
+          webdav,
+          webdavSync: {
+            lastSyncTime: result.timestamp,
+            lastSyncStatus: result.success ? "success" : "error",
+            lastSyncMessage: result.message,
+          },
+        })
 
-    await saveAppSettings({
-      ...settings,
-      webdav,
-      webdavSync: {
-        ...settings.webdavSync,
-        lastSyncStatus: "error",
-        lastSyncMessage: message,
-      },
-    })
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([{ type: "done", ...result }])
+          )
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "同步失败"
 
-    return NextResponse.json(
-      { success: false, message },
-      { status: 500 }
-    )
-  }
+        await saveAppSettings({
+          ...settings,
+          webdav,
+          webdavSync: {
+            ...settings.webdavSync,
+            lastSyncStatus: "error",
+            lastSyncMessage: message,
+          },
+        })
+
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([{ type: "error", success: false, message }])
+          )
+        )
+      } finally {
+        controller.close()
+      }
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      "Cache-Control": "no-cache",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+    },
+  })
 }
 
 export async function GET() {
   const settings = await getAppSettings()
-
-  if (!settings.webdav.enabled) {
-    return NextResponse.json({ connected: false, message: "WebDAV 同步已禁用" })
-  }
 
   if (!hasWebDAVConfig(settings.webdav)) {
     return NextResponse.json({ connected: false, message: "未配置 WebDAV" })
