@@ -240,7 +240,7 @@ function defaultSettings(): AppSettings {
     targetWords: 3000,
     continueChapterCount: 1,
     autoAnalyzeRecentChapters: true,
-    analyzeChapterBatchCount: 1,
+    analyzeChapterBatchCount: 10,
     memoryCompactChapterInterval: 5,
     analyzeRetryDelaySeconds: 10,
     webdav: {

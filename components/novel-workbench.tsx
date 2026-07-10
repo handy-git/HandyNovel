@@ -454,7 +454,7 @@ const defaultSettings: AppSettings = {
   targetWords: 3000,
   continueChapterCount: 1,
   autoAnalyzeRecentChapters: true,
-  analyzeChapterBatchCount: 1,
+  analyzeChapterBatchCount: 10,
   memoryCompactChapterInterval: 5,
   analyzeRetryDelaySeconds: 10,
   webdav: {
@@ -1181,10 +1181,7 @@ export function NovelWorkbench() {
     let hasSkippedChapter = false
     let successfulAnalyzeRunsSinceCompact = 0
     let completedChapters = 0
-    const batches =
-      selectedIds.size > 0
-        ? [pending]
-        : createChapterBatches(pending, autoBatchCount)
+    const batches = createChapterBatches(pending, autoBatchCount)
 
     try {
       for (const batch of batches) {
@@ -4997,26 +4994,17 @@ function AiPanel({
   >("")
   const [showUploadKey, setShowUploadKey] = useState(false)
   const [showFocusCharacters, setShowFocusCharacters] = useState(false)
-  const [showAnalyzeChapterSelect, setShowAnalyzeChapterSelect] =
-    useState(false)
   const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
   const analyzedChapterIds = new Set(project.memory.analyzedChapterIds)
   const pendingChapters = sourceChapters.filter(
     (chapter) => !analyzedChapterIds.has(chapter.id)
   )
-  const defaultAnalyzeChapterId =
-    pendingChapters[0]?.id ?? sourceChapters[0]?.id
-  const [analyzeChapterCount, setAnalyzeChapterCount] = useState(1)
-  const [selectedAnalyzeChapterIds, setSelectedAnalyzeChapterIds] = useState<
-    string[]
-  >(() =>
-    defaultAnalyzeChapterId
-      ? selectChapterRange(sourceChapters, defaultAnalyzeChapterId, 1)
-      : []
+  const manualAnalyzeChapters = pendingChapters.slice(
+    0,
+    Math.max(1, settings.analyzeChapterBatchCount)
   )
-  const selectedSourceChapterIds = selectedAnalyzeChapterIds.filter((id) =>
-    sourceChapters.some((chapter) => chapter.id === id)
-  )
+  const manualAnalyzeCount =
+    manualAnalyzeChapters.length || settings.analyzeChapterBatchCount
   const effectiveTargetWords = settings.targetWords
   const effectiveRecentChapterCount = settings.recentChapterCount
   const effectiveContinueChapterCount = settings.continueChapterCount
@@ -5035,62 +5023,7 @@ function AiPanel({
     isWriting ||
     isAnalyzing ||
     isCompacting ||
-    selectedSourceChapterIds.length === 0
-  const analyzeChapterInputDisabled =
-    isWriting || isAnalyzing || isCompacting || sourceChapters.length === 0
-
-  useEffect(() => {
-    setSelectedAnalyzeChapterIds(
-      defaultAnalyzeChapterId
-        ? selectChapterRange(
-            sourceChapters,
-            defaultAnalyzeChapterId,
-            analyzeChapterCount
-          )
-        : []
-    )
-  }, [defaultAnalyzeChapterId, project.id])
-
-  function updateAnalyzeChapterCount(value: number) {
-    const anchorId = selectedSourceChapterIds[0] ?? defaultAnalyzeChapterId
-    const anchorIndex = sourceChapters.findIndex(
-      (chapter) => chapter.id === anchorId
-    )
-    const maxCount =
-      anchorIndex >= 0
-        ? sourceChapters.length - anchorIndex
-        : sourceChapters.length
-    const nextCount = Math.max(1, Math.min(value || 1, Math.max(1, maxCount)))
-
-    setAnalyzeChapterCount(nextCount)
-    setSelectedAnalyzeChapterIds(
-      anchorId ? selectChapterRange(sourceChapters, anchorId, nextCount) : []
-    )
-  }
-
-  function pickAnalyzeChapter(chapterId: string) {
-    const anchorIndex = sourceChapters.findIndex(
-      (chapter) => chapter.id === chapterId
-    )
-    const maxCount =
-      anchorIndex >= 0
-        ? sourceChapters.length - anchorIndex
-        : analyzeChapterCount
-    const nextCount = Math.max(
-      1,
-      Math.min(analyzeChapterCount, Math.max(1, maxCount))
-    )
-
-    setAnalyzeChapterCount(nextCount)
-    setSelectedAnalyzeChapterIds(
-      selectChapterRange(sourceChapters, chapterId, nextCount)
-    )
-  }
-
-  function updateSelectedAnalyzeChapters(chapterIds: string[]) {
-    setSelectedAnalyzeChapterIds(chapterIds)
-    setAnalyzeChapterCount(chapterIds.length || 1)
-  }
+    manualAnalyzeChapters.length === 0
 
   function toggleSettingsPanel(
     panel: "analyze" | "writing" | "prompt" | "upload"
@@ -5160,59 +5093,18 @@ function AiPanel({
               )}
               梳理记忆
             </Button>
-            <ChapterAnalyzeSelect
-              chapters={sourceChapters}
-              analyzedChapterIds={analyzedChapterIds}
-              selectedIds={selectedSourceChapterIds}
-              open={showAnalyzeChapterSelect}
-              disabled={analyzeChapterInputDisabled}
-              onOpenChange={setShowAnalyzeChapterSelect}
-              onChange={updateSelectedAnalyzeChapters}
-              onPickChapter={pickAnalyzeChapter}
-            />
-            <div
-              className={cn(
-                "inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border bg-background text-sm font-medium shadow-xs transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
-                analyzeChapterDisabled
-                  ? "cursor-not-allowed opacity-50"
-                  : "hover:bg-accent hover:text-accent-foreground"
-              )}
+            <Button
+              variant="outline"
+              disabled={analyzeChapterDisabled}
+              onClick={() =>
+                onAnalyzeChapter(
+                  manualAnalyzeChapters.map((chapter) => chapter.id)
+                )
+              }
             >
-              <button
-                type="button"
-                className="flex h-full items-center gap-1.5 px-3 disabled:cursor-not-allowed"
-                disabled={analyzeChapterDisabled}
-                onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
-              >
-                <BotIcon data-icon="inline-start" />
-                搜刮
-              </button>
-              <Input
-                aria-label="搜刮章节数"
-                className="h-6 w-9 rounded-none border-x border-y-0 px-1 text-center shadow-none focus-visible:ring-1"
-                type="number"
-                min={1}
-                max={Math.max(1, sourceChapters.length)}
-                value={analyzeChapterCount}
-                disabled={analyzeChapterInputDisabled}
-                onChange={(event) =>
-                  updateAnalyzeChapterCount(Number(event.target.value) || 1)
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !analyzeChapterDisabled) {
-                    onAnalyzeChapter(selectedSourceChapterIds)
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="h-full px-3 disabled:cursor-not-allowed"
-                disabled={analyzeChapterDisabled}
-                onClick={() => onAnalyzeChapter(selectedSourceChapterIds)}
-              >
-                章
-              </button>
-            </div>
+              <BotIcon data-icon="inline-start" />
+              搜刮 {manualAnalyzeCount} 章
+            </Button>
           </div>
         </div>
         {isAnalyzing ? (
@@ -5748,253 +5640,6 @@ function useCloseOnOutsideClick(
     document.addEventListener("pointerdown", handlePointerDown)
     return () => document.removeEventListener("pointerdown", handlePointerDown)
   }, [onClose, open, rootRef])
-}
-
-function ChapterAnalyzeSelect({
-  chapters,
-  analyzedChapterIds,
-  selectedIds,
-  open,
-  disabled,
-  onOpenChange,
-  onChange,
-  onPickChapter,
-}: {
-  chapters: NovelProject["chapters"]
-  analyzedChapterIds: Set<string>
-  selectedIds: string[]
-  open: boolean
-  disabled: boolean
-  onOpenChange: (open: boolean) => void
-  onChange: (chapterIds: string[]) => void
-  onPickChapter: (chapterId: string) => void
-}) {
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const listRef = useRef<HTMLDivElement | null>(null)
-  const selectedItemRef = useRef<HTMLButtonElement | null>(null)
-  const [panelStyle, setPanelStyle] = useState({
-    left: 0,
-    top: 0,
-    width: 320,
-    maxHeight: 360,
-  })
-  const selectedSet = new Set(selectedIds)
-  const selectedChapters = chapters.filter((chapter) =>
-    selectedSet.has(chapter.id)
-  )
-  const firstSelectedChapterId = selectedChapters[0]?.id
-  const pendingIds = chapters
-    .filter((chapter) => !analyzedChapterIds.has(chapter.id))
-    .map((chapter) => chapter.id)
-
-  useCloseOnOutsideClick(open, rootRef, () => onOpenChange(false))
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    function updatePanelRect() {
-      const rect = buttonRef.current?.getBoundingClientRect()
-      if (!rect) {
-        return
-      }
-
-      const gap = 8
-      const viewportPadding = 12
-      const minWidth = Math.max(320, rect.width)
-      const width = Math.min(minWidth, window.innerWidth - viewportPadding * 2)
-      const left = Math.min(
-        Math.max(viewportPadding, rect.left),
-        window.innerWidth - width - viewportPadding
-      )
-      const below = window.innerHeight - rect.bottom - gap - viewportPadding
-      const above = rect.top - gap - viewportPadding
-      const openUp = below < 320 && above > below
-      const availableHeight = openUp ? above : below
-      const maxHeight = Math.min(360, Math.max(120, availableHeight - 104))
-      const panelHeight = maxHeight + 104
-
-      setPanelStyle({
-        left,
-        top: openUp
-          ? Math.max(viewportPadding, rect.top - gap - panelHeight)
-          : rect.bottom + gap,
-        width,
-        maxHeight,
-      })
-    }
-
-    updatePanelRect()
-    window.addEventListener("resize", updatePanelRect)
-    window.addEventListener("scroll", updatePanelRect, true)
-
-    return () => {
-      window.removeEventListener("resize", updatePanelRect)
-      window.removeEventListener("scroll", updatePanelRect, true)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    window.requestAnimationFrame(() => {
-      selectedItemRef.current?.scrollIntoView({
-        block: "center",
-      })
-    })
-  }, [open, selectedIds.join("|")])
-
-  useEffect(() => {
-    if (disabled && open) {
-      onOpenChange(false)
-    }
-  }, [disabled, onOpenChange, open])
-
-  return (
-    <div ref={rootRef} className="relative shrink-0">
-      <Button
-        ref={buttonRef}
-        type="button"
-        variant="outline"
-        className="h-8 w-[6.5rem] justify-between bg-background"
-        disabled={disabled}
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-      >
-        <span className="min-w-0 text-sm whitespace-nowrap">
-          {selectedChapters[0]
-            ? `第 ${selectedChapters[0].index} 章`
-            : "选章节"}
-        </span>
-        {open ? (
-          <ChevronDownIcon data-icon="inline-end" />
-        ) : (
-          <ChevronRightIcon data-icon="inline-end" />
-        )}
-      </Button>
-      {open ? (
-        <div
-          className="fixed z-50 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl"
-          style={{
-            left: panelStyle.left,
-            top: panelStyle.top,
-            width: panelStyle.width,
-          }}
-        >
-          <div className="border-b p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">选择搜刮章节</div>
-                <div className="truncate text-xs text-muted-foreground">
-                  已搜刮灰色显示，当前选中高亮
-                </div>
-              </div>
-              <Badge variant="secondary">
-                {selectedChapters.length || 0} 章
-              </Badge>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2 border-b p-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onChange(pendingIds)}
-            >
-              未搜刮
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onChange(chapters.map((chapter) => chapter.id))}
-            >
-              全选
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onChange([])}
-            >
-              清空
-            </Button>
-          </div>
-          <ScrollArea
-            className="overflow-hidden"
-            style={{ height: panelStyle.maxHeight }}
-          >
-            <div ref={listRef} className="flex flex-col gap-1 p-2">
-              {chapters.map((chapter) => {
-                const analyzed = analyzedChapterIds.has(chapter.id)
-                const selected = selectedSet.has(chapter.id)
-
-                return (
-                  <button
-                    key={chapter.id}
-                    ref={
-                      chapter.id === firstSelectedChapterId
-                        ? selectedItemRef
-                        : undefined
-                    }
-                    type="button"
-                    className={cn(
-                      "flex min-h-10 items-center gap-2 rounded-md border px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
-                      analyzed
-                        ? "border-transparent text-muted-foreground"
-                        : "border-transparent text-foreground",
-                      selected
-                        ? "border-primary/50 bg-primary/10 text-foreground shadow-sm"
-                        : ""
-                    )}
-                    onClick={() => onPickChapter(chapter.id)}
-                  >
-                    <span
-                      className={cn(
-                        "flex size-5 shrink-0 items-center justify-center rounded-full border",
-                        selected
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-muted-foreground/30"
-                      )}
-                    >
-                      {selected ? (
-                        <CheckCircle2Icon className="size-3.5" />
-                      ) : null}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">
-                      第 {chapter.index} 章
-                    </span>
-                    <Badge variant={analyzed ? "outline" : "secondary"}>
-                      {analyzed ? "已搜刮" : "未搜刮"}
-                    </Badge>
-                  </button>
-                )
-              })}
-            </div>
-          </ScrollArea>
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-function selectChapterRange(
-  chapters: NovelProject["chapters"],
-  anchorId: string,
-  count: number
-) {
-  const startIndex = chapters.findIndex((chapter) => chapter.id === anchorId)
-  if (startIndex < 0) {
-    return []
-  }
-
-  return chapters
-    .slice(startIndex, startIndex + Math.max(1, count))
-    .map((chapter) => chapter.id)
 }
 
 function formatChapterPreview(chapters: NovelProject["chapters"]) {
