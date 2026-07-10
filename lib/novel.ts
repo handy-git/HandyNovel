@@ -15,6 +15,7 @@ export type CharacterProfile = {
   aliases: string[]
   role: string
   disabled?: boolean
+  importance: number
   summary: string
   appearance: string
   personality: string
@@ -414,6 +415,7 @@ function createCharacterProfile(
     aliases: character.aliases ?? [],
     role: character.role ?? "角色",
     disabled: character.disabled ?? false,
+    importance: character.importance ?? 1,
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",
     personality: character.personality ?? "",
@@ -445,6 +447,7 @@ function mergeCharacters(
             ...current,
             ...character,
             disabled: current.disabled ?? character.disabled ?? false,
+            importance: (current.importance ?? 1) + 1,
             aliases: mergeList(current.aliases, character.aliases, 12),
             relationships: mergeList(
               current.relationships,
@@ -458,7 +461,9 @@ function mergeCharacters(
     )
   }
 
-  return [...map.values()].slice(0, 80)
+  return [...map.values()]
+    .sort((a, b) => (b.importance ?? 1) - (a.importance ?? 1))
+    .slice(0, 80)
 }
 
 function mergeList(base: string[], incoming: string[], limit: number) {

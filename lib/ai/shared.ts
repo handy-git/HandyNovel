@@ -27,6 +27,7 @@ export const characterSchema = z.object({
   aliases: z.array(z.string()).optional(),
   role: z.string().optional(),
   disabled: z.boolean().optional(),
+  importance: z.number().optional(),
   summary: z.string().optional(),
   appearance: z.string().optional(),
   personality: z.string().optional(),
@@ -404,6 +405,7 @@ export function normalizeReturnedMemory(
       aliases: character.aliases ?? [],
       role: character.role ?? "角色",
       disabled: character.disabled ?? false,
+      importance: character.importance ?? 1,
       summary: character.summary ?? "",
       appearance: character.appearance ?? "",
       personality: character.personality ?? "",
@@ -434,6 +436,7 @@ export function normalizeReturnedCharacters(
     aliases: character.aliases ?? [],
     role: character.role ?? "角色",
     disabled: character.disabled ?? false,
+    importance: character.importance ?? 1,
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",
     personality: character.personality ?? "",
@@ -478,6 +481,28 @@ export function formatPromptMemoryItems(
   items: z.infer<typeof memoryItemSchema>[]
 ) {
   return items.map((item) => {
+    const normalized = createReturnedMemoryItem(item)
+    return {
+      内容: normalized.text,
+      首次: normalized.firstSeen || "待补充",
+      最近: normalized.lastSeen || "待补充",
+      状态: normalized.status,
+      重要度: normalized.importance ?? 3,
+    }
+  })
+}
+
+export function formatActiveMemoryItems(
+  items: z.infer<typeof memoryItemSchema>[],
+  topN = 3
+) {
+  const active = items.filter((item) => (item.status ?? "进行中") === "进行中")
+  const others = items
+    .filter((item) => (item.status ?? "进行中") !== "进行中")
+    .sort((a, b) => (b.importance ?? 3) - (a.importance ?? 3))
+    .slice(0, topN)
+
+  return [...active, ...others].map((item) => {
     const normalized = createReturnedMemoryItem(item)
     return {
       内容: normalized.text,

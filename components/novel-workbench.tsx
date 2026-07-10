@@ -67,6 +67,7 @@ import {
   type CharacterProfile,
   type Memory,
   type MemoryItem,
+  type MemoryItemStatus,
   type NovelProject,
 } from "@/lib/novel"
 import { useNovelStore } from "@/lib/novel-store"
@@ -7558,15 +7559,53 @@ function MemorySectionPanel({
   onChange: (index: number, value: string) => void
   onPatch: (index: number, patch: Partial<MemoryItem>) => void
 }) {
+  const [statusFilter, setStatusFilter] = useState<MemoryItemStatus | "all">("all")
+
+  const filteredItems = statusFilter === "all"
+    ? items
+    : items.filter((item) => (item.status ?? "进行中") === statusFilter)
+
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
-      <div className="border-b p-4">
-        <h2 className="truncate text-sm font-medium">{title}</h2>
-        <p className="truncate text-xs text-muted-foreground">{description}</p>
+      <div className="flex items-center justify-between border-b p-4">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-medium">{title}</h2>
+          <p className="truncate text-xs text-muted-foreground">{description}</p>
+        </div>
+        <div className="flex shrink-0 gap-1">
+          <Badge
+            variant={statusFilter === "all" ? "default" : "outline"}
+            className="cursor-pointer"
+            onClick={() => setStatusFilter("all")}
+          >
+            全部
+          </Badge>
+          <Badge
+            variant={statusFilter === "进行中" ? "default" : "outline"}
+            className="cursor-pointer"
+            onClick={() => setStatusFilter("进行中")}
+          >
+            进行中
+          </Badge>
+          <Badge
+            variant={statusFilter === "已解决" ? "default" : "outline"}
+            className="cursor-pointer"
+            onClick={() => setStatusFilter("已解决")}
+          >
+            已解决
+          </Badge>
+          <Badge
+            variant={statusFilter === "已废弃" ? "default" : "outline"}
+            className="cursor-pointer"
+            onClick={() => setStatusFilter("已废弃")}
+          >
+            已废弃
+          </Badge>
+        </div>
       </div>
       <div className="min-h-0 p-4">
         <MemoryList
-          items={items}
+          items={filteredItems}
           onRemove={onRemove}
           onChange={onChange}
           onPatch={onPatch}
@@ -7605,7 +7644,7 @@ function MemoryList({
   }
 
   return (
-        <div className="grid min-h-0 grid-cols-[1fr_4fr] overflow-hidden rounded-lg border">
+    <div className="grid h-full min-h-0 grid-cols-[1fr_4fr] overflow-hidden rounded-lg border">
       <ScrollArea className="min-h-0 border-r">
         <div className="flex flex-col gap-1 p-2">
           {items.map((item, index) => (
@@ -7629,21 +7668,19 @@ function MemoryList({
           ))}
         </div>
       </ScrollArea>
-      <ScrollArea className="min-h-0">
-        <div className="p-3">
-          <MemoryItemDetail
-            item={selectedItem}
-            onChange={(patch) => onPatch(selectedIndex, patch)}
-            onTextChange={(value) => onChange(selectedIndex, value)}
-            onRemove={() => {
-              onRemove(selectedIndex)
-              setSelectedIndex((current) =>
-                Math.max(0, Math.min(current, items.length - 2))
-              )
-            }}
-          />
-        </div>
-      </ScrollArea>
+      <div className="min-h-0 overflow-y-auto p-3">
+        <MemoryItemDetail
+          item={selectedItem}
+          onChange={(patch) => onPatch(selectedIndex, patch)}
+          onTextChange={(value) => onChange(selectedIndex, value)}
+          onRemove={() => {
+            onRemove(selectedIndex)
+            setSelectedIndex((current) =>
+              Math.max(0, Math.min(current, items.length - 2))
+            )
+          }}
+        />
+      </div>
     </div>
   )
 }
