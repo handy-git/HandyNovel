@@ -6694,7 +6694,7 @@ function getAgentEstimatedMs(
   const stat = agent.providerId ? modelStats[agent.providerId] : undefined
 
   if (stat?.total && stat.totalMs > 0) {
-    return Math.max(1000, Math.round(stat.totalMs / stat.total))
+    return Math.max(2000, Math.round((stat.totalMs / stat.total) * 2))
   }
 
   return defaultAgentEstimatedMs
