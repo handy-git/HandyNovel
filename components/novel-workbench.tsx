@@ -8520,27 +8520,86 @@ function PromptFields({
   prompts: Record<SceneKey, string>
   onChange: (prompts: Record<SceneKey, string>) => void
 }) {
+  const [expandedItems, setExpandedItems] = useState<Set<SceneKey>>(new Set())
+
+  function toggleItem(key: SceneKey) {
+    setExpandedItems((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) {
+        next.delete(key)
+      } else {
+        next.add(key)
+      }
+      return next
+    })
+  }
+
+  function expandAll() {
+    setExpandedItems(new Set(promptOptions.map((p) => p.key)))
+  }
+
+  function collapseAll() {
+    setExpandedItems(new Set())
+  }
+
+  const allExpanded = expandedItems.size === promptOptions.length
+  const noneExpanded = expandedItems.size === 0
+
   return (
     <FieldGroup>
-      {promptOptions.map((prompt) => (
-        <Field key={prompt.key}>
-          <FieldLabel htmlFor={`${idPrefix}-${prompt.key}-prompt`}>
-            {prompt.label}
-          </FieldLabel>
-          <FieldDescription>{prompt.description}</FieldDescription>
-          <Textarea
-            id={`${idPrefix}-${prompt.key}-prompt`}
-            className="min-h-28"
-            value={prompts[prompt.key]}
-            onChange={(event) =>
-              onChange({
-                ...prompts,
-                [prompt.key]: event.target.value,
-              })
-            }
-          />
-        </Field>
-      ))}
+      <div className="flex items-center justify-end gap-1">
+        <button
+          type="button"
+          className="rounded px-2 py-1 text-xs hover:bg-muted"
+          onClick={allExpanded ? collapseAll : expandAll}
+        >
+          {allExpanded ? "全部收起" : "全部展开"}
+        </button>
+      </div>
+      {promptOptions.map((prompt) => {
+        const isExpanded = expandedItems.has(prompt.key)
+        return (
+          <Field key={prompt.key}>
+            <div
+              className="flex cursor-pointer items-center justify-between gap-2"
+              onClick={() => toggleItem(prompt.key)}
+            >
+              <div>
+                <FieldLabel
+                  htmlFor={`${idPrefix}-${prompt.key}-prompt`}
+                  className="cursor-pointer"
+                >
+                  {prompt.label}
+                </FieldLabel>
+                <FieldDescription>{prompt.description}</FieldDescription>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 hover:bg-muted"
+              >
+                {isExpanded ? (
+                  <ChevronUpIcon className="size-4" />
+                ) : (
+                  <ChevronDownIcon className="size-4" />
+                )}
+              </button>
+            </div>
+            {isExpanded ? (
+              <Textarea
+                id={`${idPrefix}-${prompt.key}-prompt`}
+                className="min-h-28"
+                value={prompts[prompt.key]}
+                onChange={(event) =>
+                  onChange({
+                    ...prompts,
+                    [prompt.key]: event.target.value,
+                  })
+                }
+              />
+            ) : null}
+          </Field>
+        )
+      })}
     </FieldGroup>
   )
 }
