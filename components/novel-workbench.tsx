@@ -4075,6 +4075,35 @@ function normalizePanelLayout(
   layout: PanelLayout,
   visibility: PanelVisibility
 ): PanelLayout {
+  const { chapters, editor, memory } = visibility
+
+  // 收起左侧时，中右 50:50
+  if (!chapters && editor && memory) {
+    return { chapters: 0, editor: 50, memory: 50 }
+  }
+
+  // 收起中间时，左右 20:80
+  if (chapters && !editor && memory) {
+    return { chapters: 20, editor: 0, memory: 80 }
+  }
+
+  // 收起右侧时，左中 20:80
+  if (chapters && editor && !memory) {
+    return { chapters: 20, editor: 80, memory: 0 }
+  }
+
+  // 三个都显示时，左侧固定20%
+  if (chapters && editor && memory) {
+    const remaining = 80
+    const editorRatio = layout.editor / (layout.editor + layout.memory) || 0.5
+    return {
+      chapters: 20,
+      editor: Math.round(remaining * editorRatio),
+      memory: Math.round(remaining * (1 - editorRatio)),
+    }
+  }
+
+  // 其他情况（只有一个显示或都不显示）
   const visibleKeys = (Object.keys(visibility) as PanelKey[]).filter(
     (key) => visibility[key]
   )
@@ -4082,24 +4111,12 @@ function normalizePanelLayout(
     return defaultPanelLayout
   }
 
-  const total = visibleKeys.reduce((sum, key) => {
-    return sum + Math.max(1, layout[key] || defaultPanelLayout[key])
-  }, 0)
-
-  const nextLayout: PanelLayout = {
-    chapters: 0,
-    editor: 0,
-    memory: 0,
-  }
+  const each = Math.round(100 / visibleKeys.length)
+  const nextLayout: PanelLayout = { chapters: 0, editor: 0, memory: 0 }
   visibleKeys.forEach((key, index) => {
-    const used = Object.values(nextLayout).reduce(
-      (sum, value) => sum + value,
-      0
-    )
-    nextLayout[key] =
-      index === visibleKeys.length - 1
-        ? 100 - used
-        : Math.round((Math.max(1, layout[key]) / total) * 100)
+    nextLayout[key] = index === visibleKeys.length - 1
+      ? 100 - each * (visibleKeys.length - 1)
+      : each
   })
 
   return nextLayout
