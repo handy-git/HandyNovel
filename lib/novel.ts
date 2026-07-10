@@ -135,7 +135,6 @@ export function splitNovel(text: string): Chapter[] {
 
 export function createProject(fileName: string, text: string): NovelProject {
   const chapters = splitNovel(text)
-  const activeChapterId = chapters.at(-1)?.id ?? ""
   const now = new Date().toISOString()
 
   return {
@@ -146,7 +145,7 @@ export function createProject(fileName: string, text: string): NovelProject {
     updatedAt: now,
     chapters,
     sourceChapterCount: chapters.length,
-    activeChapterId,
+    activeChapterId: "",
     memory: createEmptyMemory(),
     draft: {
       title: getNextChapterTitle(chapters),
