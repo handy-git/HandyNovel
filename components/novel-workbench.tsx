@@ -4977,6 +4977,13 @@ function ProjectPanel({
       return
     }
 
+    // 如果点击已选中的章节，取消选择
+    if (chapterId === activeChapterId) {
+      onSelectionChange([])
+      onSelect(chapterId)
+      return
+    }
+
     onSelectionChange([chapterId])
     onSelect(chapterId)
   }
