@@ -79,6 +79,7 @@
     "@types/fs-extra": "^11.0.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "diff": "^9.0.0",
     "file-saver": "^2.0.5",
     "fs-extra": "^11.3.6",
     "lucide-react": "^1.23.0",
@@ -102,6 +103,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
+    "@types/diff": "^8.0.0",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",

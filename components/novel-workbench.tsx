@@ -1,5 +1,6 @@
 "use client"
 
+import * as diff from "diff"
 import { saveAs } from "file-saver"
 import {
   BookOpenIcon,
@@ -565,6 +566,8 @@ export function NovelWorkbench() {
   >({})
   const [isWriting, setIsWriting] = useState(false)
   const [isFormatting, setIsFormatting] = useState(false)
+  const [formatOriginalContents, setFormatOriginalContents] = useState<Record<string, string>>({})
+  const [diffViewChapterId, setDiffViewChapterId] = useState<string | null>(null)
   const [isUploading, setIsUploading] = useState(false)
   const [isDeletingChapters, setIsDeletingChapters] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -2720,12 +2723,24 @@ export function NovelWorkbench() {
       return
     }
 
+    // 只处理第一个选中的章节
+    const chapterId = selectedChapterIds[0]
+    await formatSingleChapterById(chapterId)
+  }
+
+  async function formatSingleChapterById(chapterId: string) {
+    if (!project || isFormatting || isAnalyzing || isWriting || isCompacting) {
+      return
+    }
+
+    const chapter = project.chapters.find((c) => c.id === chapterId)
+    if (!chapter) {
+      toast.error("未找到章节")
+      return
+    }
+
     setIsFormatting(true)
-    const chaptersToFormat = project.chapters.filter((chapter) =>
-      selectedChapterIds.includes(chapter.id)
-    )
-    const total = chaptersToFormat.length
-    setAnalysisProgress({ done: 0, total })
+    setAnalysisProgress({ done: 0, total: 1 })
     setAnalysisActivity({
       status: "running",
       currentTitle: "整理格式",
@@ -2742,29 +2757,34 @@ export function NovelWorkbench() {
       logName: "",
     })
 
-    let current = project
-
     try {
-      for (let index = 0; index < chaptersToFormat.length; index += 1) {
-        const chapter = chaptersToFormat[index]
-        setAnalysisActivity((activity) => ({
-          ...activity,
-          currentTitle: chapter.title,
-          currentChapterIndex: chapter.index,
-          chapterStartedAt: Date.now(),
-        }))
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        currentTitle: chapter.title,
+        currentChapterIndex: chapter.index,
+        chapterStartedAt: Date.now(),
+      }))
 
-        const formatted = await formatSingleChapter(chapter)
-        current = updateChapterContent(current, chapter.id, {
-          content: formatted,
-        })
-        current = await saveProject(current, false)
-        setProject(current)
-        setAnalysisProgress({ done: index + 1, total })
-      }
+      // 保存原始内容
+      const originalContent = chapter.content
+
+      const formatted = await formatSingleChapter(chapter)
+
+      // 保存原始内容到状态（只有整理成功后才保存）
+      setFormatOriginalContents((prev) => ({
+        ...prev,
+        [chapterId]: originalContent,
+      }))
+
+      let current = updateChapterContent(project, chapter.id, {
+        content: formatted,
+      })
+      current = await saveProject(current, false)
+      setProject(current)
+      setAnalysisProgress({ done: 1, total: 1 })
 
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
-      toast.success(`已整理 ${total} 章格式`)
+      toast.success(`已整理"${chapter.title}"格式`)
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.error(
@@ -2773,6 +2793,33 @@ export function NovelWorkbench() {
     } finally {
       setIsFormatting(false)
     }
+  }
+
+  function restoreChapterFormat(chapterId: string) {
+    if (!project) return
+
+    const originalContent = formatOriginalContents[chapterId]
+    if (!originalContent) {
+      toast.error("没有可还原的原始内容")
+      return
+    }
+
+    const chapter = project.chapters.find((c) => c.id === chapterId)
+    if (!chapter) return
+
+    const updated = updateChapterContent(project, chapterId, {
+      content: originalContent,
+    })
+    saveProject(updated)
+
+    // 清除原始内容记录
+    setFormatOriginalContents((prev) => {
+      const next = { ...prev }
+      delete next[chapterId]
+      return next
+    })
+
+    toast.success(`已还原"${chapter.title}"`)
   }
 
   async function formatSingleChapter(
@@ -3835,7 +3882,14 @@ export function NovelWorkbench() {
             collapsedSize={0}
             collapsible
           >
-            <EditorPanel activeChapter={activeChapter} />
+            <EditorPanel
+              activeChapter={activeChapter}
+              isFormatting={isFormatting}
+              hasOriginalContent={activeChapter ? activeChapter.id in formatOriginalContents : false}
+              onFormat={(chapterId) => void formatSingleChapterById(chapterId)}
+              onRestore={restoreChapterFormat}
+              onShowDiff={setDiffViewChapterId}
+            />
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel
@@ -4005,6 +4059,12 @@ export function NovelWorkbench() {
           </ResizablePanel>
         </ResizablePanelGroup>
       )}
+      <DiffViewDialog
+        open={diffViewChapterId !== null}
+        onClose={() => setDiffViewChapterId(null)}
+        original={diffViewChapterId ? formatOriginalContents[diffViewChapterId] || "" : ""}
+        formatted={diffViewChapterId && project ? project.chapters.find((c) => c.id === diffViewChapterId)?.content || "" : ""}
+      />
     </main>
   )
 }
@@ -5237,18 +5297,135 @@ function ProjectPanel({
   )
 }
 
+function DiffViewDialog({
+  open,
+  onClose,
+  original,
+  formatted,
+}: {
+  open: boolean
+  onClose: () => void
+  original: string
+  formatted: string
+}) {
+  if (!open) return null
+
+  const changes = diff.diffLines(original, formatted)
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div className="flex h-[80vh] w-[90vw] max-w-6xl flex-col rounded-lg border bg-background shadow-lg">
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <h2 className="text-lg font-medium">格式对比</h2>
+          <Button variant="ghost" size="icon" onClick={onClose}>
+            <XIcon className="size-4" />
+          </Button>
+        </div>
+        <div className="flex-1 overflow-hidden">
+          <div className="grid h-full grid-cols-2 divide-x">
+            <div className="flex flex-col">
+              <div className="border-b bg-muted/50 px-4 py-2 text-sm font-medium">
+                原文
+              </div>
+              <ScrollArea className="flex-1">
+                <pre className="p-4 text-sm leading-7 whitespace-pre-wrap">
+                  {changes.map((part, index) => {
+                    if (part.added) return null
+                    return (
+                      <span
+                        key={index}
+                        className={part.removed ? "bg-red-500/20 text-red-700 dark:text-red-400" : ""}
+                      >
+                        {part.value}
+                      </span>
+                    )
+                  })}
+                </pre>
+              </ScrollArea>
+            </div>
+            <div className="flex flex-col">
+              <div className="border-b bg-muted/50 px-4 py-2 text-sm font-medium">
+                整理后
+              </div>
+              <ScrollArea className="flex-1">
+                <pre className="p-4 text-sm leading-7 whitespace-pre-wrap">
+                  {changes.map((part, index) => {
+                    if (part.removed) return null
+                    return (
+                      <span
+                        key={index}
+                        className={part.added ? "bg-green-500/20 text-green-700 dark:text-green-400" : ""}
+                      >
+                        {part.value}
+                      </span>
+                    )
+                  })}
+                </pre>
+              </ScrollArea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function EditorPanel({
   activeChapter,
+  isFormatting,
+  hasOriginalContent,
+  onFormat,
+  onRestore,
+  onShowDiff,
 }: {
   activeChapter?: NovelProject["chapters"][number]
+  isFormatting: boolean
+  hasOriginalContent: boolean
+  onFormat: (chapterId: string) => void
+  onRestore: (chapterId: string) => void
+  onShowDiff: (chapterId: string) => void
 }) {
   if (!activeChapter) {
     return <section className="h-full" />
   }
 
   return (
-    <section className="h-full">
-      <ScrollArea className="h-full">
+    <section className="flex h-full flex-col">
+      <div className="flex items-center gap-2 border-b px-4 py-2">
+        <Button
+          size="sm"
+          onClick={() => onFormat(activeChapter.id)}
+          disabled={isFormatting}
+        >
+          {isFormatting ? (
+            <Loader2Icon className="size-4 animate-spin" />
+          ) : (
+            <SparklesIcon className="size-4" />
+          )}
+          整理格式
+        </Button>
+        {hasOriginalContent && (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onRestore(activeChapter.id)}
+              disabled={isFormatting}
+            >
+              还原
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onShowDiff(activeChapter.id)}
+              disabled={isFormatting}
+            >
+              对比
+            </Button>
+          </>
+        )}
+      </div>
+      <ScrollArea className="flex-1">
         <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
           <h2 className="text-base font-medium">{activeChapter.title}</h2>
           <p className="text-sm leading-7 whitespace-pre-wrap">
