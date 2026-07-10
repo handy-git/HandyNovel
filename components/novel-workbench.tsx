@@ -4869,6 +4869,7 @@ function ProjectPanel({
   const chapters =
     order === "asc" ? filteredChapters : [...filteredChapters].reverse()
   const selectedIds = new Set(selectedChapterIds)
+  const analyzedIds = new Set(project.memory.analyzedChapterIds)
   const sourceChapterCount =
     project.sourceChapterCount ?? project.chapters.length
 
@@ -5055,6 +5056,12 @@ function ProjectPanel({
                   {displayTitle}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
+                  {analyzedIds.has(chapter.id) ? (
+                    <BookOpenIcon
+                      aria-label="已分析"
+                      className="size-3.5 text-blue-500"
+                    />
+                  ) : null}
                   {isContinuedChapter ? (
                     <SparklesIcon
                       aria-label="续写章节"
