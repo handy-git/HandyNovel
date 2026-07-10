@@ -262,7 +262,7 @@ type ChapterAgentKey = "plot" | "timeline" | "characters" | "setting" | "style"
 type ContinuationAgentKey =
   "continuePlan" | "continueDraft" | "continueReview" | "continueRevise"
 type RetryableAgentKey =
-  ChapterAgentKey | ContinuationAgentKey | "memoryCompact"
+  ChapterAgentKey | ContinuationAgentKey | "memoryCompact" | "formatCleanup"
 type ChapterAgentResults = Partial<Record<ChapterAgentKey, unknown>>
 type AgentRetryWaiter = {
   agentId: ChapterAgentKey
@@ -2740,6 +2740,7 @@ export function NovelWorkbench() {
     }
 
     setIsFormatting(true)
+    analysisAgentsRef.current = []
     setAnalysisProgress({ done: 0, total: 1 })
     setAnalysisActivity({
       status: "running",
@@ -2757,14 +2758,27 @@ export function NovelWorkbench() {
       logName: "",
     })
 
-    try {
-      setAnalysisActivity((activity) => ({
-        ...activity,
-        currentTitle: chapter.title,
-        currentChapterIndex: chapter.index,
-        chapterStartedAt: Date.now(),
-      }))
+    // 添加 formatCleanup agent 到 agents 列表
+    const agentStartAt = Date.now()
+    analysisAgentsRef.current = upsertAgentStatus(analysisAgentsRef.current, {
+      id: "formatCleanup",
+      label: "格式整理",
+      description: "整理章节格式",
+      status: "running",
+      startedAt: agentStartAt,
+      finishedAt: 0,
+      elapsedMs: 0,
+      detail: chapter.title,
+    })
+    setAnalysisActivity((activity) => ({
+      ...activity,
+      agents: [...analysisAgentsRef.current],
+      currentTitle: chapter.title,
+      currentChapterIndex: chapter.index,
+      chapterStartedAt: Date.now(),
+    }))
 
+    try {
       // 保存原始内容
       const originalContent = chapter.content
 
@@ -2783,10 +2797,41 @@ export function NovelWorkbench() {
       setProject(current)
       setAnalysisProgress({ done: 1, total: 1 })
 
-      setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
+      // 更新 agent 状态为完成
+      analysisAgentsRef.current = upsertAgentStatus(analysisAgentsRef.current, {
+        id: "formatCleanup",
+        label: "格式整理",
+        description: "整理章节格式",
+        status: "done",
+        startedAt: agentStartAt,
+        finishedAt: Date.now(),
+        elapsedMs: Date.now() - agentStartAt,
+        detail: "已完成",
+        result: { chapterId, chapterTitle: chapter.title },
+      })
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        status: "done",
+        agents: [...analysisAgentsRef.current],
+      }))
       toast.success(`已整理"${chapter.title}"格式`)
     } catch (error) {
-      setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
+      // 更新 agent 状态为失败
+      analysisAgentsRef.current = upsertAgentStatus(analysisAgentsRef.current, {
+        id: "formatCleanup",
+        label: "格式整理",
+        description: "整理章节格式",
+        status: "error",
+        startedAt: agentStartAt,
+        finishedAt: Date.now(),
+        elapsedMs: Date.now() - agentStartAt,
+        detail: error instanceof Error ? error.message : "格式整理失败",
+      })
+      setAnalysisActivity((activity) => ({
+        ...activity,
+        status: "done",
+        agents: [...analysisAgentsRef.current],
+      }))
       toast.error(
         error instanceof Error ? error.message : "格式整理失败"
       )
@@ -3885,10 +3930,7 @@ export function NovelWorkbench() {
             <EditorPanel
               activeChapter={activeChapter}
               isFormatting={isFormatting}
-              hasOriginalContent={activeChapter ? activeChapter.id in formatOriginalContents : false}
               onFormat={(chapterId) => void formatSingleChapterById(chapterId)}
-              onRestore={restoreChapterFormat}
-              onShowDiff={setDiffViewChapterId}
             />
           </ResizablePanel>
           <ResizableHandle withHandle />
@@ -3934,6 +3976,9 @@ export function NovelWorkbench() {
                 }
                 webDAVEnabled={settings.webdav.enabled}
                 syncState={settings.webdavSync}
+                formatOriginalContents={formatOriginalContents}
+                onRestoreFormat={restoreChapterFormat}
+                onShowDiff={setDiffViewChapterId}
               />
             ) : null}
             {mainTab === "characters" ? (
@@ -4738,7 +4783,17 @@ function markAgentsRetrying(
   )
 }
 
-function AgentResultCard({ agent }: { agent: AnalysisAgentStatus }) {
+function AgentResultCard({
+  agent,
+  onRestore,
+  onShowDiff,
+  hasOriginalContent,
+}: {
+  agent: AnalysisAgentStatus
+  onRestore?: (chapterId: string) => void
+  onShowDiff?: (chapterId: string) => void
+  hasOriginalContent?: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
   const [activeTab, setActiveTab] = useState<"response" | "request">("response")
 
@@ -4752,6 +4807,37 @@ function AgentResultCard({ agent }: { agent: AnalysisAgentStatus }) {
 
   if (agent.status === "error") {
     return <div className="text-xs">{agent.detail || "执行失败"}</div>
+  }
+
+  // formatCleanup agent 完成后显示还原/对比按钮
+  if (agent.id === "formatCleanup" && agent.status === "done" && hasOriginalContent) {
+    const result = agent.result as { chapterId?: string } | undefined
+    const chapterId = result?.chapterId
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="text-xs">{agent.detail || "已完成"}</div>
+        {chapterId && (
+          <div className="flex gap-1 border-t border-border/50 pt-1">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 text-xs"
+              onClick={() => onRestore?.(chapterId)}
+            >
+              还原
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 text-xs"
+              onClick={() => onShowDiff?.(chapterId)}
+            >
+              对比
+            </Button>
+          </div>
+        )}
+      </div>
+    )
   }
 
   if (!agent.result && !agent.request) {
@@ -5373,17 +5459,11 @@ function DiffViewDialog({
 function EditorPanel({
   activeChapter,
   isFormatting,
-  hasOriginalContent,
   onFormat,
-  onRestore,
-  onShowDiff,
 }: {
   activeChapter?: NovelProject["chapters"][number]
   isFormatting: boolean
-  hasOriginalContent: boolean
   onFormat: (chapterId: string) => void
-  onRestore: (chapterId: string) => void
-  onShowDiff: (chapterId: string) => void
 }) {
   if (!activeChapter) {
     return <section className="h-full" />
@@ -5404,26 +5484,6 @@ function EditorPanel({
           )}
           整理格式
         </Button>
-        {hasOriginalContent && (
-          <>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onRestore(activeChapter.id)}
-              disabled={isFormatting}
-            >
-              还原
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onShowDiff(activeChapter.id)}
-              disabled={isFormatting}
-            >
-              对比
-            </Button>
-          </>
-        )}
       </div>
       <ScrollArea className="flex-1">
         <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
@@ -5463,6 +5523,9 @@ function AiPanel({
   onAnalyzeChapter,
   webDAVEnabled,
   syncState,
+  formatOriginalContents,
+  onRestoreFormat,
+  onShowDiff,
 }: {
   project: NovelProject
   settings: WorkspaceSettings
@@ -5489,6 +5552,9 @@ function AiPanel({
   onAnalyzeChapter: (chapterIds: string[]) => void
   webDAVEnabled: boolean
   syncState?: WebDAVSyncState
+  formatOriginalContents?: Record<string, string>
+  onRestoreFormat?: (chapterId: string) => void
+  onShowDiff?: (chapterId: string) => void
 }) {
   const [openSettingsPanel, setOpenSettingsPanel] = useState<
     "" | "analyze" | "writing" | "prompt" | "upload"
@@ -5930,6 +5996,9 @@ function AiPanel({
               onRetryAgent={onRetryAgent}
               webDAVEnabled={webDAVEnabled}
               syncState={syncState}
+              formatOriginalContents={formatOriginalContents}
+              onRestoreFormat={onRestoreFormat}
+              onShowDiff={onShowDiff}
             />
           </div>
         </ScrollArea>
@@ -5955,6 +6024,9 @@ function AiRunPanel({
   onRetryAgent,
   webDAVEnabled,
   syncState,
+  formatOriginalContents,
+  onRestoreFormat,
+  onShowDiff,
 }: {
   project: NovelProject
   isAnalyzing: boolean
@@ -5972,6 +6044,9 @@ function AiRunPanel({
   onRetryAgent: (agentId: string, providerId?: string) => void
   webDAVEnabled: boolean
   syncState?: WebDAVSyncState
+  formatOriginalContents?: Record<string, string>
+  onRestoreFormat?: (chapterId: string) => void
+  onShowDiff?: (chapterId: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
   const active =
@@ -6120,6 +6195,9 @@ function AiRunPanel({
               syncState?.lastSyncStatus !== "syncing"
             }
             syncState={webDAVEnabled ? syncState : undefined}
+            formatOriginalContents={formatOriginalContents}
+            onRestoreFormat={onRestoreFormat}
+            onShowDiff={onShowDiff}
           />
 
           <AnalysisErrorPanel error={error} />
@@ -6462,6 +6540,9 @@ function AgentProgressList({
   syncEnabled,
   syncWaiting,
   syncState,
+  formatOriginalContents,
+  onRestoreFormat,
+  onShowDiff,
 }: {
   agents: AnalysisAgentStatus[]
   modelStats: Record<string, ModelAnalysisStat>
@@ -6472,6 +6553,9 @@ function AgentProgressList({
   syncEnabled: boolean
   syncWaiting: boolean
   syncState?: WebDAVSyncState
+  formatOriginalContents?: Record<string, string>
+  onRestoreFormat?: (chapterId: string) => void
+  onShowDiff?: (chapterId: string) => void
 }) {
   const [openResultAgentId, setOpenResultAgentId] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -6607,7 +6691,12 @@ function AgentProgressList({
                   {agent.status !== "running" &&
                   openResultAgentId === agent.id ? (
                     <span className="absolute right-0 bottom-full z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] max-h-[min(24rem,calc(100vh-10rem))] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
-                      <AgentResultCard agent={agent} />
+                      <AgentResultCard
+                        agent={agent}
+                        onRestore={onRestoreFormat}
+                        onShowDiff={onShowDiff}
+                        hasOriginalContent={formatOriginalContents ? agent.id === "formatCleanup" && agent.status === "done" && ((agent.result as { chapterId?: string })?.chapterId ?? "") in formatOriginalContents : false}
+                      />
                     </span>
                   ) : null}
                 </span>
