@@ -83,11 +83,6 @@ export function WebDAVSettings({
   }
 
   async function startSync() {
-    if (!webdav.enabled) {
-      toast("WebDAV 同步已禁用")
-      return
-    }
-
     if (!hasWebDAVConfig(webdav)) {
       toast.error("请先配置 WebDAV")
       return

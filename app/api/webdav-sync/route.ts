@@ -19,13 +19,6 @@ export async function POST(request: Request) {
   const parsed = webdavSchema.safeParse(json?.webdav)
   const webdav = parsed.success ? normalizeWebDAV(parsed.data) : settings.webdav
 
-  if (!webdav.enabled) {
-    return NextResponse.json({
-      success: false,
-      message: "WebDAV 同步已禁用",
-    })
-  }
-
   if (!hasWebDAVConfig(webdav)) {
     return NextResponse.json(
       { success: false, message: "请先配置 WebDAV" },

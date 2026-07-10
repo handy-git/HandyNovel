@@ -6614,11 +6614,18 @@ function AgentProgressList({
                 providers
               )
             : ""
+        const formatCleanupProviderText =
+          agent.id === "formatCleanup"
+            ? getProviderText(
+                sceneProviderIds.formatCleanup || providers[0]?.id || "",
+                providers
+              )
+            : ""
         const providerText =
           agent.providerText ||
           (chapterAgentId
             ? getAgentProviderText(chapterAgentId, sceneProviderIds, providers)
-            : factExtractProviderText)
+            : factExtractProviderText || formatCleanupProviderText)
         const providerStatusText = providerText
           ? `${providerText} 模型${
               running
