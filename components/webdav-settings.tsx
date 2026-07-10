@@ -154,41 +154,11 @@ export function WebDAVSettings({
         <CardHeader>
           <CardTitle className="text-sm">WebDAV 同步</CardTitle>
           <CardDescription>
-            配置 WebDAV 服务，启用后自动同步工作目录到云端。
+            配置 WebDAV 服务，点击立即同步手动同步工作目录到云端。
           </CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
-            <div className="flex items-center justify-between gap-3 rounded-md border p-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">启用同步</div>
-                <div className="truncate text-xs text-muted-foreground">
-                  关闭后不会自动同步，也不能手动立即同步。
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={webdav.enabled}
-                className={cn(
-                  "inline-flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                  webdav.enabled
-                    ? "border-primary bg-primary"
-                    : "border-input bg-muted"
-                )}
-                onClick={() => updateWebDAV({ enabled: !webdav.enabled })}
-              >
-                <span
-                  className={cn(
-                    "flex size-5 items-center justify-center rounded-full bg-background text-muted-foreground shadow-sm transition-transform",
-                    webdav.enabled ? "translate-x-5" : "translate-x-0"
-                  )}
-                >
-                  <PowerIcon className="size-3" />
-                </span>
-              </button>
-            </div>
-
             <Field>
               <FieldLabel htmlFor="webdav-url">服务器地址</FieldLabel>
               <Input
@@ -266,9 +236,7 @@ export function WebDAVSettings({
               <Button
                 className="mt-4"
                 onClick={startSync}
-                disabled={
-                  isSyncing || !webdav.enabled || !hasWebDAVConfig(webdav)
-                }
+                disabled={isSyncing || !hasWebDAVConfig(webdav)}
               >
                 {isSyncing ? (
                   <Loader2Icon className="mr-2 size-4 animate-spin" />

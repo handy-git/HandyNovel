@@ -648,69 +648,6 @@ export function NovelWorkbench() {
     void saveSettings(next, false)
   }, 800)
 
-  async function triggerWebDAVSync() {
-    if (
-      !settings.webdav.enabled ||
-      !settings.webdav.url ||
-      !settings.webdav.username ||
-      !settings.webdav.password
-    ) {
-      return
-    }
-
-    setSettings((prev) => ({
-      ...prev,
-      webdavSync: {
-        ...prev.webdavSync,
-        lastSyncStatus: "syncing",
-        lastSyncMessage: "正在同步...",
-      },
-    }))
-
-    try {
-      const res = await fetch("/api/webdav-sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ webdav: settings.webdav }),
-      })
-      const data = await res.json()
-
-      if (data.success) {
-        setSettings((prev) => ({
-          ...prev,
-          webdavSync: {
-            lastSyncTime: data.timestamp,
-            lastSyncStatus: "success",
-            lastSyncMessage: data.message,
-          },
-        }))
-      } else {
-        setSettings((prev) => ({
-          ...prev,
-          webdavSync: {
-            ...prev.webdavSync,
-            lastSyncStatus: "error",
-            lastSyncMessage: data.message,
-          },
-        }))
-      }
-    } catch {
-      setSettings((prev) => ({
-        ...prev,
-        webdavSync: {
-          ...prev.webdavSync,
-          lastSyncStatus: "error",
-          lastSyncMessage: "同步请求失败",
-        },
-      }))
-    }
-  }
-  const saveWorkspaceSettingsLater = useDebouncedCallback(
-    (next: WorkspaceSettings) => {
-      void saveWorkspaceSettings(next, false)
-    },
-    800
-  )
   const hasAnalyzedChapters = Boolean(project?.memory.analyzedChapterIds.length)
   const workspaceReady =
     hasEnteredWorkspace &&
@@ -1291,7 +1228,6 @@ export function NovelWorkbench() {
         toast.success(
           hasSkippedChapter ? "AI 搜刮完成，部分章节已跳过" : "AI 搜刮完成"
         )
-        await triggerWebDAVSync()
       }
     } catch {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
@@ -2815,7 +2751,6 @@ export function NovelWorkbench() {
 
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
       toast.success(`已续写 ${total} 章`)
-      void triggerWebDAVSync()
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
     } finally {
@@ -3424,7 +3359,7 @@ export function NovelWorkbench() {
 
   function updateWorkspaceSettings(next: WorkspaceSettings) {
     setWorkspaceSettings(next)
-    saveWorkspaceSettingsLater(next)
+    void saveWorkspaceSettings(next, false)
   }
 
   function updateWorkspaceUi(ui: WorkspaceUiSettings) {

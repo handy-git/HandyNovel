@@ -27,7 +27,7 @@ export async function testConnection(config: WebDAVConfig): Promise<boolean> {
   }
 }
 
-export async function ensureDirectory(
+async function ensureDirectory(
   client: WebDAVClient,
   path: string
 ): Promise<void> {
@@ -37,7 +37,7 @@ export async function ensureDirectory(
   }
 }
 
-export async function removeRemoteDir(
+async function removeRemoteDir(
   client: WebDAVClient,
   path: string
 ): Promise<void> {
@@ -47,7 +47,7 @@ export async function removeRemoteDir(
   }
 }
 
-export async function uploadDirectory(
+async function uploadDirectory(
   client: WebDAVClient,
   localDir: string,
   remoteDir: string,
@@ -83,6 +83,10 @@ export async function uploadDirectory(
   return count
 }
 
+/**
+ * 同步工作区到 WebDAV
+ * 上传整个工作区目录和全局配置文件
+ */
 export async function syncWorkspace(
   config: WebDAVConfig,
   workspacePath: string,
@@ -97,6 +101,7 @@ export async function syncWorkspace(
 
     await ensureDirectory(client, ROOT_DIR)
 
+    // 上传工作区目录
     const workspaceRemote = `${ROOT_DIR}/${workspaceName}`
     await removeRemoteDir(client, workspaceRemote)
 
@@ -107,7 +112,9 @@ export async function syncWorkspace(
       onProgress
     )
 
-    const settingsPath = `${process.env.NOVEL_CONFIG_DIR ?? ".handy-novel"}/settings.json`
+    // 上传全局设置
+    const configDir = process.env.NOVEL_CONFIG_DIR ?? ".handy-novel"
+    const settingsPath = `${configDir}/settings.json`
     if (await fs.pathExists(settingsPath)) {
       const settingsRemote = `${ROOT_DIR}/settings`
       await ensureDirectory(client, settingsRemote)
@@ -118,7 +125,8 @@ export async function syncWorkspace(
       count++
     }
 
-    const modelStatsPath = `${process.env.NOVEL_CONFIG_DIR ?? ".handy-novel"}/modelStats.json`
+    // 上传模型统计
+    const modelStatsPath = `${configDir}/modelStats.json`
     if (await fs.pathExists(modelStatsPath)) {
       const settingsRemote = `${ROOT_DIR}/settings`
       await ensureDirectory(client, settingsRemote)
@@ -126,9 +134,7 @@ export async function syncWorkspace(
       await client.putFileContents(
         `${settingsRemote}/modelStats.json`,
         content,
-        {
-          overwrite: true,
-        }
+        { overwrite: true }
       )
       count++
     }
