@@ -13,6 +13,7 @@ export type AiProvider = {
 
 export type SceneKey =
   | "chapterAnalyze"
+  | "factExtract"
   | "plotAnalyze"
   | "timelineAnalyze"
   | "characterAnalyze"
@@ -20,6 +21,10 @@ export type SceneKey =
   | "styleAnalyze"
   | "memoryCompact"
   | "continue"
+  | "continuePlan"
+  | "continueDraft"
+  | "continueReview"
+  | "continueRevise"
 
 export type WebDAVConfig = {
   enabled: boolean
@@ -80,6 +85,7 @@ const settingsFileName = "settings.json"
 
 export const sceneKeys: SceneKey[] = [
   "chapterAnalyze",
+  "factExtract",
   "plotAnalyze",
   "timelineAnalyze",
   "characterAnalyze",
@@ -87,11 +93,17 @@ export const sceneKeys: SceneKey[] = [
   "styleAnalyze",
   "memoryCompact",
   "continue",
+  "continuePlan",
+  "continueDraft",
+  "continueReview",
+  "continueRevise",
 ]
 
 export const defaultPrompts: Record<SceneKey, string> = {
   chapterAnalyze:
-    "逐章分析当前章节，只保留能长期影响续写的核心信息。基于当前记忆结构提取增量，不臆造未出现事实。输出 JSON，不要解释。",
+    "按批次分析当前章节内容，只保留能长期影响续写的核心信息。基于当前记忆结构提取合并增量，不臆造未出现事实。输出 JSON，不要解释。",
+  factExtract:
+    "你是小说批次事实抽取 Agent。你的任务是把当前批次章节整理成结构化事实包 ChapterFact，供后续剧情、时间线、角色、设定、风格 Agent 分析使用。只基于原文内容抽取事实，不要脑补、不要续写、不要评价文本质量、不要替后续 Agent 做长期价值判断。宁可保留较多事实，也不要提前删掉可能影响后续续写的信息。如果信息不确定，请在 warnings 中说明，不要强行确认。输出 JSON，不要解释。",
   plotAnalyze:
     "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
   timelineAnalyze:
@@ -106,6 +118,14 @@ export const defaultPrompts: Record<SceneKey, string> = {
     "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
   continue:
     "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。输出章节标题和正文，正文使用标准网文小说分段格式。",
+  continuePlan:
+    "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
+  continueDraft:
+    "根据章节计划和续写上下文写下一章正文。正文必须是具体场景推进，有动作、对话、心理和信息变化，不要写成大纲或总结。",
+  continueReview:
+    "检查下一章草稿是否承接上下文和章节计划。不要重写正文，只指出严重断层、设定冲突、跑偏、字数不足或分段问题。",
+  continueRevise:
+    "根据自检意见修订下一章，只修严重问题。保留原草稿中可用的场景和表达，继续遵守章节计划和项目设定。",
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -227,6 +247,7 @@ function defaultSettings(): AppSettings {
     ],
     sceneProviderIds: {
       chapterAnalyze: "默认模型",
+      factExtract: "默认模型",
       plotAnalyze: "默认模型",
       timelineAnalyze: "默认模型",
       characterAnalyze: "默认模型",
@@ -234,6 +255,10 @@ function defaultSettings(): AppSettings {
       styleAnalyze: "默认模型",
       memoryCompact: "默认模型",
       continue: "默认模型",
+      continuePlan: "默认模型",
+      continueDraft: "默认模型",
+      continueReview: "默认模型",
+      continueRevise: "默认模型",
     },
     prompts: defaultPrompts,
     recentChapterCount: 3,
@@ -241,7 +266,7 @@ function defaultSettings(): AppSettings {
     continueChapterCount: 1,
     autoAnalyzeRecentChapters: true,
     analyzeChapterBatchCount: 10,
-    memoryCompactChapterInterval: 5,
+    memoryCompactChapterInterval: 10,
     analyzeRetryDelaySeconds: 10,
     webdav: {
       enabled: true,

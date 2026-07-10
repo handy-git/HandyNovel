@@ -48,6 +48,30 @@ export const memoryItemSchema = z.object({
   importance: z.number().min(1).max(5),
 })
 
+export const chapterFactCharacterSchema = z.object({
+  name: z.string(),
+  aliases: z.array(z.string()).optional(),
+  role: z.string().optional(),
+  changes: z.array(z.string()).optional(),
+  relationships: z.array(z.string()).optional(),
+  abilities: z.array(z.string()).optional(),
+  status: z.string().optional(),
+})
+
+export const chapterFactSchema = z.object({
+  summary: z.string(),
+  events: z.array(z.string()),
+  timeline: z.array(z.string()),
+  characters: z.array(chapterFactCharacterSchema),
+  settings: z.array(z.string()),
+  foreshadows: z.array(z.string()),
+  goldenFinger: z.array(z.string()),
+  worldbuilding: z.array(z.string()),
+  constraints: z.array(z.string()),
+  style: z.array(z.string()),
+  warnings: z.array(z.string()),
+})
+
 export const chapterSchema = z.object({
   id: z.string(),
   index: z.number(),
@@ -80,6 +104,15 @@ export const projectPayloadSchema = z.object({
   targetWords: z.number().optional(),
   recentChapterCount: z.number().optional(),
   continuePrompt: z.string().optional(),
+  continuePrompts: z
+    .object({
+      continue: z.string().optional(),
+      continuePlan: z.string().optional(),
+      continueDraft: z.string().optional(),
+      continueReview: z.string().optional(),
+      continueRevise: z.string().optional(),
+    })
+    .optional(),
   focusCharacterIds: z.array(z.string()).optional(),
   memory: memorySchema.optional(),
   chapter: chapterSchema.optional(),
@@ -108,6 +141,7 @@ export const continueResponseSchema = z.object({
 
 export type ProjectPayload = z.infer<typeof projectPayloadSchema>
 export type PromptCharacter = z.infer<typeof characterSchema>
+export type ChapterFact = z.infer<typeof chapterFactSchema>
 export type AiResponse =
   | z.infer<typeof chapterAnalyzeResponseSchema>
   | z.infer<typeof memoryCompactResponseSchema>

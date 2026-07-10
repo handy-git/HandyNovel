@@ -70,6 +70,7 @@ export async function saveProject(
 
   await fs.ensureDir(projectDir)
   await fs.ensureDir(path.join(projectDir, "记忆"))
+  await fs.ensureDir(path.join(projectDir, "事实"))
   await fs.ensureDir(path.join(projectDir, "日志"))
   await fs.ensureDir(path.join(projectDir, "日志", "章节"))
   await fs.ensureDir(path.join(projectDir, "日志", "搜刮"))
@@ -186,10 +187,19 @@ export async function appendAnalyzeLog({
     chapters && chapters.length > 0
       ? chapters
       : [{ id: chapterId, title: chapterTitle }]
+  const logTargets =
+    logChapters.length > 1
+      ? [
+          {
+            id: logChapters.map((chapter) => chapter.id).join(","),
+            title: getChapterBatchSummaryLogName(logChapters),
+          },
+        ]
+      : logChapters
 
   await fs.ensureDir(logDir)
   await Promise.all(
-    logChapters.map((chapter) =>
+    logTargets.map((chapter) =>
       fs.writeJson(
         path.join(
           logDir,
@@ -211,6 +221,82 @@ export async function appendAnalyzeLog({
       )
     )
   )
+}
+
+export async function findChapterFactByHash(sourceHash: string) {
+  const root = await getWorkspaceRoot()
+  const factDir = path.join(root, "事实")
+
+  if (!(await fs.pathExists(factDir))) {
+    return null
+  }
+
+  const files = (await fs.readdir(factDir))
+    .filter((file) => /^\d+\.json$/.test(file))
+    .sort((left, right) => Number.parseInt(left) - Number.parseInt(right))
+
+  for (const file of files) {
+    try {
+      const data = (await fs.readJson(path.join(factDir, file))) as {
+        sourceHash?: string
+      }
+      if (data.sourceHash === sourceHash) {
+        return data
+      }
+    } catch {
+      // 忽略损坏的事实文件，后续会重新抽取并保存。
+    }
+  }
+
+  return null
+}
+
+export async function saveChapterFactByHash(
+  sourceHash: string,
+  fact: Record<string, unknown>
+) {
+  const root = await getWorkspaceRoot()
+  const factDir = path.join(root, "事实")
+  await fs.ensureDir(factDir)
+
+  const files = (await fs.readdir(factDir))
+    .filter((file) => /^\d+\.json$/.test(file))
+    .sort((left, right) => Number.parseInt(left) - Number.parseInt(right))
+  let fileName = ""
+
+  for (const file of files) {
+    try {
+      const data = (await fs.readJson(path.join(factDir, file))) as {
+        sourceHash?: string
+      }
+      if (data.sourceHash === sourceHash) {
+        fileName = file
+        break
+      }
+    } catch {
+      // 损坏文件不复用，避免覆盖用户可排查的历史内容。
+    }
+  }
+
+  if (!fileName) {
+    const lastIndex = files.reduce(
+      (max, file) => Math.max(max, Number.parseInt(file)),
+      0
+    )
+    fileName = `${lastIndex + 1}.json`
+  }
+
+  const batchIndex = Number.parseInt(fileName)
+  const data = {
+    ...fact,
+    batchIndex,
+    sourceHash,
+    updatedAt: new Date().toISOString(),
+  }
+
+  await fs.writeJson(path.join(factDir, fileName), data, { spaces: 2 })
+
+  return data
 }
 
 export async function appendAgentLog({
@@ -303,6 +389,19 @@ function getChapterSummaryLogName(chapter: {
   return getChapterLogName(chapter.title || chapter.id || "章节")
 }
 
+function getChapterBatchSummaryLogName(
+  chapters: Array<{ id?: string; index?: number; title?: string }>
+) {
+  const first = chapters[0]
+  const last = chapters.at(-1)
+
+  if (chapters.length > 1) {
+    return `第 ${first?.index ?? "?"}-${last?.index ?? "?"} 章`
+  }
+
+  return getChapterSummaryLogName(first ?? {})
+}
+
 function getAgentLogName(value: string) {
   return value.replace(/\s*Agent\s*$/i, "").trim()
 }
@@ -311,12 +410,57 @@ function summarizeAnalyzeLog(response: unknown) {
   const data = response as {
     note?: string
     memory?: Partial<Memory>
+    chapterFact?: {
+      batchIndex?: number
+      chapterRange?: {
+        startIndex?: number
+        endIndex?: number
+        startTitle?: string
+        endTitle?: string
+      }
+      fact?: Record<string, unknown>
+    }
     agents?: Array<{ id?: string; label?: string; elapsedMs?: number }>
   }
   const memory = data.memory
+  const fact = data.chapterFact?.fact
 
   return {
     note: data.note,
+    chapterFact: data.chapterFact
+      ? {
+          batchIndex: data.chapterFact.batchIndex,
+          chapterRange: data.chapterFact.chapterRange,
+          counts: {
+            events: Array.isArray(fact?.events) ? fact!.events!.length : 0,
+            timeline: Array.isArray(fact?.timeline)
+              ? fact!.timeline!.length
+              : 0,
+            characters: Array.isArray(fact?.characters)
+              ? fact!.characters!.length
+              : 0,
+            settings: Array.isArray(fact?.settings)
+              ? fact!.settings!.length
+              : 0,
+            foreshadows: Array.isArray(fact?.foreshadows)
+              ? fact!.foreshadows!.length
+              : 0,
+            goldenFinger: Array.isArray(fact?.goldenFinger)
+              ? fact!.goldenFinger!.length
+              : 0,
+            worldbuilding: Array.isArray(fact?.worldbuilding)
+              ? fact!.worldbuilding!.length
+              : 0,
+            constraints: Array.isArray(fact?.constraints)
+              ? fact!.constraints!.length
+              : 0,
+            style: Array.isArray(fact?.style) ? fact!.style!.length : 0,
+            warnings: Array.isArray(fact?.warnings)
+              ? fact!.warnings!.length
+              : 0,
+          },
+        }
+      : undefined,
     memory: memory
       ? {
           summary: memory.summary ?? "",

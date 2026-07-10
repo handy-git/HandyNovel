@@ -5,7 +5,7 @@ import type {
   ChatCompletionCreateParamsStreaming,
 } from "openai/resources/chat/completions"
 
-import { getProviderForScene } from "@/lib/app-settings"
+import { getProviderForScene, type SceneKey } from "@/lib/app-settings"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 import type { Draft } from "@/lib/novel"
 import { appendAgentLog } from "@/lib/workspace"
@@ -21,7 +21,6 @@ import {
   getFocusCharacterPrompt,
   getProviderById,
   isProviderReady,
-  mockContinue,
   parseAiJson,
   parseStreamDraft,
   toNdjson,
@@ -33,22 +32,33 @@ const continuationAgentConfigs = {
   continuePlan: {
     label: "章节规划 Agent",
     description: "规划下一章关键节拍",
+    scene: "continuePlan",
   },
   continueDraft: {
     label: "正文续写 Agent",
     description: "根据规划和上下文生成正文",
+    scene: "continueDraft",
   },
   continueReview: {
     label: "续写自检 Agent",
     description: "检查正文承接、设定和计划一致性",
+    scene: "continueReview",
   },
   continueRevise: {
     label: "续写修订 Agent",
     description: "仅在自检发现严重问题时修订正文",
+    scene: "continueRevise",
   },
 } as const
 
 type ContinuationAgentKey = keyof typeof continuationAgentConfigs
+type ContinuationPromptKey =
+  | "continue"
+  | "continuePlan"
+  | "continueDraft"
+  | "continueReview"
+  | "continueRevise"
+type ContinuationPrompts = Record<ContinuationPromptKey, string>
 
 const chapterPlanSchema = z.object({
   titleHint: z.string(),
@@ -78,58 +88,109 @@ type ChapterPlan = z.infer<typeof chapterPlanSchema>
 type DraftReview = z.infer<typeof draftReviewSchema>
 type ContinuationContext = ReturnType<typeof buildContinuationContext>
 
+async function createContinuationRunner(
+  agent: ContinuationAgentKey,
+  providerOverrideId?: string
+) {
+  const scene = continuationAgentConfigs[agent].scene
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene(scene)
+
+  if (!isProviderReady(provider)) {
+    throw new Error(
+      `未配置${continuationAgentConfigs[agent].label}模型，请先检查场景绑定`
+    )
+  }
+
+  return {
+    client: await createClient(scene, provider),
+    model: provider.model,
+  }
+}
+
+function getContinuationPrompts(
+  project: ProjectPayload | undefined,
+  settingsPrompts: Record<SceneKey, string>
+): ContinuationPrompts {
+  return {
+    continue:
+      project?.continuePrompts?.continue ||
+      project?.continuePrompt ||
+      settingsPrompts.continue,
+    continuePlan:
+      project?.continuePrompts?.continuePlan || settingsPrompts.continuePlan,
+    continueDraft:
+      project?.continuePrompts?.continueDraft || settingsPrompts.continueDraft,
+    continueReview:
+      project?.continuePrompts?.continueReview ||
+      settingsPrompts.continueReview,
+    continueRevise:
+      project?.continuePrompts?.continueRevise ||
+      settingsPrompts.continueRevise,
+  }
+}
+
 export async function callContinuation(
   project: ProjectPayload | undefined,
   providerOverrideId?: string
 ) {
   const settings = await getWorkspaceSettings()
-  const provider = providerOverrideId
-    ? await getProviderById(providerOverrideId)
-    : await getProviderForScene("continue")
-
-  if (!isProviderReady(provider)) {
-    return mockContinue(project)
-  }
-
-  const client = await createClient("continue", provider)
-  const prompt = project?.continuePrompt || settings.prompts.continue
+  const prompts = getContinuationPrompts(project, settings.prompts)
   const context = buildContinuationContext(project)
+  const planRunner = await createContinuationRunner(
+    "continuePlan",
+    providerOverrideId
+  )
   const plan = await planContinuation(
-    client,
-    provider.model,
+    planRunner.client,
+    planRunner.model,
     project,
-    prompt,
+    prompts,
     context
   )
+  const draftRunner = await createContinuationRunner(
+    "continueDraft",
+    providerOverrideId
+  )
   const draft = await draftContinuation(
-    client,
-    provider.model,
+    draftRunner.client,
+    draftRunner.model,
     project,
-    prompt,
+    prompts,
     context,
     plan
   )
+  const reviewRunner = await createContinuationRunner(
+    "continueReview",
+    providerOverrideId
+  )
   const review = await reviewContinuation(
-    client,
-    provider.model,
+    reviewRunner.client,
+    reviewRunner.model,
     project,
-    prompt,
+    prompts,
     context,
     plan,
     draft
   )
-  const finalDraft = shouldReviseDraft(review)
-    ? await reviseContinuation(
-        client,
-        provider.model,
-        project,
-        prompt,
-        context,
-        plan,
-        draft,
-        review
-      )
-    : draft
+  let finalDraft = draft
+  if (shouldReviseDraft(review)) {
+    const reviseRunner = await createContinuationRunner(
+      "continueRevise",
+      providerOverrideId
+    )
+    finalDraft = await reviseContinuation(
+      reviseRunner.client,
+      reviseRunner.model,
+      project,
+      prompts,
+      context,
+      plan,
+      draft,
+      review
+    )
+  }
 
   return {
     mode: "continue",
@@ -143,17 +204,7 @@ export async function streamContinuation(
   providerOverrideId?: string
 ) {
   const settings = await getWorkspaceSettings()
-  const provider = providerOverrideId
-    ? await getProviderById(providerOverrideId)
-    : await getProviderForScene("continue")
   const encoder = new TextEncoder()
-
-  if (!isProviderReady(provider)) {
-    return new Response(
-      toNdjson([{ type: "error", error: "未配置续写模型，请先检查场景绑定" }]),
-      { headers: { "Content-Type": "application/x-ndjson; charset=utf-8" } }
-    )
-  }
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -218,18 +269,21 @@ export async function streamContinuation(
       let draftCompleted = false
 
       try {
-        const client = await createClient("continue", provider)
-        const prompt = project?.continuePrompt || settings.prompts.continue
+        const prompts = getContinuationPrompts(project, settings.prompts)
         const context = buildContinuationContext(project)
         emitAgentStart("continuePlan")
         const planStartedAt = Date.now()
         let plan: ChapterPlan
         try {
+          const planRunner = await createContinuationRunner(
+            "continuePlan",
+            providerOverrideId
+          )
           plan = await planContinuation(
-            client,
-            provider.model,
+            planRunner.client,
+            planRunner.model,
             project,
-            prompt,
+            prompts,
             context
           )
           emitAgentDone("continuePlan", planStartedAt, plan)
@@ -242,9 +296,13 @@ export async function streamContinuation(
         draftStarted = true
         const draftStartedAt = Date.now()
         const draftLogStartedAt = new Date().toISOString()
+        const draftRunner = await createContinuationRunner(
+          "continueDraft",
+          providerOverrideId
+        )
         const draftBody = {
           ...defaultThinking,
-          model: provider.model,
+          model: draftRunner.model,
           temperature: 0.75,
           stream: true,
           messages: [
@@ -255,13 +313,15 @@ export async function streamContinuation(
             },
             {
               role: "user",
-              content: streamContinuePrompt(project, prompt, context, plan),
+              content: streamContinuePrompt(project, prompts, context, plan),
             },
           ],
         } satisfies ChatCompletionCreateParamsStreaming
 
         try {
-          const completion = await client.chat.completions.create(draftBody)
+          const completion = await draftRunner.client.chat.completions.create(
+            draftBody
+          )
 
           for await (const chunk of completion) {
             const delta = getChatCompletionDelta(chunk)
@@ -291,13 +351,12 @@ export async function streamContinuation(
           emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed))
           draftCompleted = true
           const finalDraft = await finalizeStreamDraft(
-            client,
-            provider.model,
             project,
-            prompt,
+            prompts,
             context,
             plan,
             parsed,
+            providerOverrideId,
             { emitAgentStart, emitAgentDone, emitAgentError }
           )
           controller.enqueue(
@@ -358,7 +417,7 @@ async function planContinuation(
   client: OpenAI,
   model: string,
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext
 ) {
   const body = {
@@ -373,7 +432,7 @@ async function planContinuation(
       },
       {
         role: "user",
-        content: planContinuationPrompt(project, prompt, context),
+        content: planContinuationPrompt(project, prompts, context),
       },
     ],
   } satisfies ChatCompletionCreateParamsNonStreaming
@@ -395,7 +454,7 @@ async function draftContinuation(
   client: OpenAI,
   model: string,
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan
 ) {
@@ -411,7 +470,7 @@ async function draftContinuation(
       },
       {
         role: "user",
-        content: draftContinuationPrompt(project, prompt, context, plan),
+        content: draftContinuationPrompt(project, prompts, context, plan),
       },
     ],
   } satisfies ChatCompletionCreateParamsNonStreaming
@@ -435,7 +494,7 @@ async function reviewContinuation(
   client: OpenAI,
   model: string,
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft
@@ -452,7 +511,13 @@ async function reviewContinuation(
       },
       {
         role: "user",
-        content: reviewContinuationPrompt(project, prompt, context, plan, draft),
+        content: reviewContinuationPrompt(
+          project,
+          prompts,
+          context,
+          plan,
+          draft
+        ),
       },
     ],
   } satisfies ChatCompletionCreateParamsNonStreaming
@@ -474,7 +539,7 @@ async function reviseContinuation(
   client: OpenAI,
   model: string,
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft,
@@ -494,7 +559,7 @@ async function reviseContinuation(
         role: "user",
         content: reviseContinuationPrompt(
           project,
-          prompt,
+          prompts,
           context,
           plan,
           draft,
@@ -520,13 +585,12 @@ async function reviseContinuation(
 }
 
 async function finalizeStreamDraft(
-  client: OpenAI,
-  model: string,
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft,
+  providerOverrideId?: string,
   emit?: {
     emitAgentStart: (agent: ContinuationAgentKey) => void
     emitAgentDone: (
@@ -541,11 +605,15 @@ async function finalizeStreamDraft(
   const reviewStartedAt = Date.now()
   let review: DraftReview
   try {
+    const reviewRunner = await createContinuationRunner(
+      "continueReview",
+      providerOverrideId
+    )
     review = await reviewContinuation(
-      client,
-      model,
+      reviewRunner.client,
+      reviewRunner.model,
       project,
-      prompt,
+      prompts,
       context,
       plan,
       draft
@@ -561,11 +629,15 @@ async function finalizeStreamDraft(
     emit?.emitAgentStart("continueRevise")
     const reviseStartedAt = Date.now()
     try {
+      const reviseRunner = await createContinuationRunner(
+        "continueRevise",
+        providerOverrideId
+      )
       finalDraft = await reviseContinuation(
-        client,
-        model,
+        reviseRunner.client,
+        reviseRunner.model,
         project,
-        prompt,
+        prompts,
         context,
         plan,
         draft,
@@ -590,11 +662,12 @@ async function finalizeStreamDraft(
 
 function planContinuationPrompt(
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext
 ) {
   return [
-    prompt,
+    prompts.continue,
+    prompts.continuePlan,
     "任务：先规划下一章，不要写正文。计划只保留关键节拍，给正文留下发挥空间。",
     "规划必须承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
     "不要突然引入未铺垫的新设定，不要用总结替代场景推进。",
@@ -619,12 +692,13 @@ function planContinuationPrompt(
 
 function draftContinuationPrompt(
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan
 ) {
   return [
-    prompt,
+    prompts.continue,
+    prompts.continueDraft,
     "请根据章节计划和续写上下文写下一章正文。",
     "要求：正文必须是具体场景推进，有动作、对话、心理和信息变化；不要写成大纲、总结或说明文。",
     "要求：严格承接上一章结尾，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
@@ -648,13 +722,14 @@ function draftContinuationPrompt(
 
 function reviewContinuationPrompt(
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft
 ) {
   return [
-    prompt,
+    prompts.continue,
+    prompts.continueReview,
     "任务：检查下一章草稿是否满足续写要求。不要重写正文。",
     "重点检查：是否承接上一章；是否违背角色状态；是否引入未铺垫设定；是否偏离章节计划；是否像总结而不是正文；是否明显不足目标字数；是否缺少标准网文分段。",
     "只有出现严重断层、严重跑偏、严重设定冲突、明显不是正文，或正文连成一大段缺少段落换行时，severity 才能为 high。",
@@ -678,14 +753,15 @@ function reviewContinuationPrompt(
 
 function reviseContinuationPrompt(
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft,
   review: DraftReview
 ) {
   return [
-    prompt,
+    prompts.continue,
+    prompts.continueRevise,
     "请根据自检意见修订下一章。保留原草稿中可用的场景和表达，只修严重问题。",
     "修订必须继续遵守章节计划、最近章节、角色状态、时间线、伏笔、金手指、世界观和约束。",
     ...webNovelFormatRules,
@@ -709,12 +785,13 @@ function reviseContinuationPrompt(
 
 function streamContinuePrompt(
   project: ProjectPayload | undefined,
-  prompt: string,
+  prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan
 ) {
   return [
-    prompt,
+    prompts.continue,
+    prompts.continueDraft,
     `目标字数：${project?.targetWords ?? 3000}`,
     `参考最近章节数：${project?.recentChapterCount ?? 3}`,
     getFocusCharacterPrompt(project),

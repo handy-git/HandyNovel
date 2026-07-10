@@ -118,6 +118,9 @@ TXT 分章和本地启发式分析暂时保留在 `lib/novel.ts`。中文网文 
       原文.txt
       导出.txt
       分析状态.json
+      事实/
+        1.json
+        2.json
       记忆/
         摘要.json
         大纲.json
@@ -130,11 +133,14 @@ TXT 分章和本地启发式分析暂时保留在 `lib/novel.ts`。中文网文 
         角色.json
       日志/
         章节/
-          每章最终搜刮汇总.json
+          第 1-10 章.json
         搜刮/
-          第 1 章 剧情.json
+          第 1-10 章 事实抽取.json
+          第 1-10 章 剧情.json
         续写/
-          第 1 章 正文续写.json
+          chapter-0001 续写 章节规划.json
+          chapter-0001 续写 正文续写.json
+          chapter-0001 续写 续写自检.json
 ```
 
 ## 分发注意

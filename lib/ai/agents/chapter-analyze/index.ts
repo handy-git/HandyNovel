@@ -1,11 +1,18 @@
+import { createHash } from "node:crypto"
+
 import { z } from "zod"
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions"
 
 import { mergeMemory, type Memory } from "@/lib/novel"
 import { getProviderForScene, type SceneKey } from "@/lib/app-settings"
-import { appendAnalyzeLog } from "@/lib/workspace"
+import {
+  appendAnalyzeLog,
+  findChapterFactByHash,
+  saveChapterFactByHash,
+} from "@/lib/workspace"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 import {
+  chapterFactSchema,
   characterSchema,
   createClient,
   createLoggedChatCompletionText,
@@ -21,6 +28,7 @@ import {
   parseAiJson,
   toNdjson,
   type AiResponse,
+  type ChapterFact,
   type ProjectPayload,
 } from "@/lib/ai/shared"
 
@@ -33,6 +41,26 @@ export const chapterAgentKeys = [
 ] as const
 
 export type ChapterAgentKey = (typeof chapterAgentKeys)[number]
+
+type SavedChapterFact = {
+  batchIndex: number
+  chapterIds: string[]
+  chapterRange: {
+    startIndex: number
+    endIndex: number
+    startTitle: string
+    endTitle: string
+  }
+  sourceHash: string
+  extractorVersion: number
+  fact: ChapterFact
+  createdAt: string
+  updatedAt?: string
+}
+
+const factExtractAgentId = "factExtract"
+const factExtractAgentLabel = "事实抽取 Agent"
+const factExtractorVersion = 1
 
 const plotAgentResponseSchema = z.object({
   summary: z.string(),
@@ -159,13 +187,31 @@ export async function callChapterAnalyze(
 ) {
   const settings = await getWorkspaceSettings()
   const existingResults = parseChapterAgentResults(agentResults)
+  const requestedAgents = getRequestedAgents(agents)
+  if (requestedAgents.length === 0) {
+    return buildChapterAnalyzeResponse(project, existingResults)
+  }
+  const chapterFact = await getOrCreateChapterFact(
+    project,
+    settings.prompts,
+    providerOverrideId
+  )
   const results = await Promise.all(
-    getRequestedAgents(agents).map((agent) =>
-      callChapterAgent(project, agent, settings.prompts, providerOverrideId)
+    requestedAgents.map((agent) =>
+      callChapterAgent(
+        project,
+        agent,
+        settings.prompts,
+        chapterFact,
+        providerOverrideId
+      )
     )
   )
 
-  return buildChapterAnalyzeResponse(project, [...existingResults, ...results])
+  return {
+    ...buildChapterAnalyzeResponse(project, [...existingResults, ...results]),
+    chapterFact,
+  }
 }
 
 export async function streamChapterAnalyze(
@@ -183,9 +229,65 @@ export async function streamChapterAnalyze(
         parseChapterAgentResults(agentResults)
 
       try {
+        const requestedAgents = getRequestedAgents(agents)
+        let chapterFact: SavedChapterFact | null = null
+
+        if (requestedAgents.length > 0) {
+          controller.enqueue(
+            encoder.encode(
+              toNdjson([
+                {
+                  type: "agentStart",
+                  agent: factExtractAgentId,
+                  label: factExtractAgentLabel,
+                  description: "抽取当前批次章节事实包",
+                },
+              ])
+            )
+          )
+
+          try {
+            const startedAt = Date.now()
+            chapterFact = await getOrCreateChapterFact(
+              project,
+              settings.prompts,
+              providerOverrideId
+            )
+            controller.enqueue(
+              encoder.encode(
+                toNdjson([
+                  {
+                    type: "agentDone",
+                    agent: factExtractAgentId,
+                    label: factExtractAgentLabel,
+                    elapsedMs: Date.now() - startedAt,
+                    result: chapterFact,
+                  },
+                ])
+              )
+            )
+          } catch (error) {
+            const message =
+              error instanceof Error ? error.message : "事实抽取失败"
+            controller.enqueue(
+              encoder.encode(
+                toNdjson([
+                  {
+                    type: "agentError",
+                    agent: factExtractAgentId,
+                    label: factExtractAgentLabel,
+                    error: message,
+                  },
+                ])
+              )
+            )
+            throw error
+          }
+        }
+
         const failures: string[] = []
         await Promise.all(
-          getRequestedAgents(agents).map(async (agent) => {
+          requestedAgents.map(async (agent) => {
             const config = chapterAgentConfigs[agent]
             controller.enqueue(
               encoder.encode(
@@ -205,6 +307,7 @@ export async function streamChapterAnalyze(
                 project,
                 agent,
                 settings.prompts,
+                chapterFact,
                 providerOverrideId
               )
               results.push(result)
@@ -247,7 +350,10 @@ export async function streamChapterAnalyze(
           throw new Error(failures.join("；"))
         }
 
-        const data = buildChapterAnalyzeResponse(project, results)
+        const data = {
+          ...buildChapterAnalyzeResponse(project, results),
+          chapterFact,
+        }
         const chapters = getProjectChapters(project)
         await appendAnalyzeLog({
           projectId: project?.id,
@@ -378,6 +484,7 @@ async function callChapterAgent(
   project: ProjectPayload | undefined,
   agent: ChapterAgentKey,
   prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null,
   providerOverrideId?: string
 ): Promise<ChapterAgentResult> {
   const config = chapterAgentConfigs[agent]
@@ -403,7 +510,7 @@ async function callChapterAgent(
       },
       {
         role: "user",
-        content: config.prompt(project, prompts),
+        content: config.prompt(project, prompts, chapterFact),
       },
     ],
   } satisfies ChatCompletionCreateParamsNonStreaming
@@ -546,12 +653,152 @@ function getChapterBatchTitle(chapters: ReturnType<typeof getProjectChapters>) {
   return `第${first?.index ?? "?"}-${last?.index ?? "?"}章`
 }
 
-function plotAgentPrompt(
+async function getOrCreateChapterFact(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>,
+  providerOverrideId?: string
+): Promise<SavedChapterFact> {
+  const chapters = getProjectChapters(project)
+  const sourceHash = createChapterFactHash(chapters)
+  const cached = (await findChapterFactByHash(sourceHash)) as
+    | SavedChapterFact
+    | null
+
+  if (
+    cached?.sourceHash === sourceHash &&
+    cached.extractorVersion === factExtractorVersion
+  ) {
+    return cached
+  }
+
+  const provider = providerOverrideId
+    ? await getProviderById(providerOverrideId)
+    : await getProviderForScene("factExtract")
+
+  if (!isProviderReady(provider)) {
+    throw new Error("未配置事实抽取模型，请先检查场景绑定")
+  }
+
+  const client = await createClient("factExtract", provider)
+  const body = {
+    ...defaultThinking,
+    model: provider.model,
+    temperature: 0.1,
+    messages: [
+      {
+        role: "system",
+        content:
+          "你是小说批次事实抽取 Agent，只负责从原文抽取事实。不要续写，不要脑补。只输出 JSON。",
+      },
+      {
+        role: "user",
+        content: chapterFactPrompt(project, prompts),
+      },
+    ],
+  } satisfies ChatCompletionCreateParamsNonStreaming
+  const fact = await createLoggedChatCompletionText(
+    client,
+    body,
+    factExtractAgentLabel,
+    {
+      group: "chapterAnalyze",
+      agentId: factExtractAgentId,
+      agentLabel: factExtractAgentLabel,
+      projectId: project?.id,
+      chapterId: chapters.map((chapter) => chapter.id).join(","),
+      chapterTitle: getChapterBatchTitle(chapters),
+    },
+    (content) => chapterFactSchema.parse(parseAiJson(content, "事实抽取"))
+  )
+  const first = chapters[0]
+  const last = chapters.at(-1)
+  const saved = await saveChapterFactByHash(sourceHash, {
+    chapterIds: chapters.map((chapter) => chapter.id),
+    chapterRange: {
+      startIndex: first?.index ?? 0,
+      endIndex: last?.index ?? 0,
+      startTitle: first?.title ?? "",
+      endTitle: last?.title ?? "",
+    },
+    extractorVersion: factExtractorVersion,
+    fact,
+    createdAt: new Date().toISOString(),
+  })
+
+  return saved as SavedChapterFact
+}
+
+function createChapterFactHash(
+  chapters: ReturnType<typeof getProjectChapters>
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        chapters.map((chapter) => ({
+          id: chapter.id,
+          index: chapter.index,
+          title: chapter.title,
+          content: chapter.content,
+        }))
+      )
+    )
+    .digest("hex")
+}
+
+function chapterFactPrompt(
   project: ProjectPayload | undefined,
   prompts: Record<SceneKey, string>
 ) {
-  const memory = project?.memory ?? fallbackMemory
   const chapters = getProjectChapters(project)
+
+  return [
+    prompts.factExtract,
+    "抽取原则：",
+    "1. summary 写本批次整体发生了什么，控制在 200 字内。",
+    "2. events 记录本批次主要事件、冲突、选择、结果和状态变化。",
+    "3. timeline 记录明确或隐含的事件顺序、时间推进、阶段变化和因果承接。",
+    "4. characters 记录本批次出现或被提及的重要角色，包括身份、别名、关系、动机、能力、资源、伤势、位置、情绪、立场和状态变化。",
+    "5. settings 记录组织、地点、势力、规则、功法、物品、资源、制度、任务、契约等设定事实。",
+    "6. foreshadows 记录伏笔、悬念、未解问题、隐藏身份、异常细节、未来承诺和可能回收点。",
+    "7. goldenFinger 记录系统、特殊能力、外挂、血脉、天赋、法宝、技能、资源优势及其限制。",
+    "8. worldbuilding 记录世界观、势力结构、修炼体系、等级体系、地理、历史、经济、社会规则。",
+    "9. constraints 记录后续续写必须遵守的硬约束，例如角色不能知道的信息、能力限制、关系状态、时间地点、承诺、伤势、资源消耗。",
+    "10. style 记录本批次可观察到的文本风格事实，例如视角、叙事节奏、对白比例、爽点节奏、句式、常用描写方式。不要提任何现实作者。",
+    "11. warnings 记录原文中疑似矛盾、缺失、跳章、称谓不一致、角色身份不确定、时间线不清等问题。",
+    "输出要求：只输出 JSON，不要解释，不要使用 Markdown。所有字段必须存在，没有内容则返回空数组或空字符串。数组元素使用简短但完整的中文句子。不要输出原文大段摘抄。",
+    "当前批次章节：",
+    JSON.stringify(chapters, null, 2),
+    "请只输出以下 JSON：",
+    "{",
+    '  "summary": "本批次整体摘要，200字内",',
+    '  "events": ["事件事实"],',
+    '  "timeline": ["时间线/因果顺序事实"],',
+    '  "characters": [{',
+    '    "name": "角色名",',
+    '    "aliases": ["别名"],',
+    '    "role": "身份/定位",',
+    '    "changes": ["本批次状态变化"],',
+    '    "relationships": ["关系变化"],',
+    '    "abilities": ["能力/资源/限制"],',
+    '    "status": "批次结束时状态"',
+    "  }],",
+    '  "settings": ["设定事实"],',
+    '  "foreshadows": ["伏笔/悬念/未解问题"],',
+    '  "goldenFinger": ["金手指/特殊能力/资源优势及限制"],',
+    '  "worldbuilding": ["世界观/势力/等级/规则"],',
+    '  "constraints": ["后续续写必须遵守的约束"],',
+    '  "style": ["文本风格事实"],',
+    '  "warnings": ["疑似问题或不确定信息"]',
+    "}",
+  ].join("\n")
+}
+
+function plotAgentPrompt(
+  project: ProjectPayload | undefined,
+  prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null
+) {
+  const memory = project?.memory ?? fallbackMemory
 
   return [
     prompts.chapterAnalyze,
@@ -567,8 +814,8 @@ function plotAgentPrompt(
       null,
       2
     ),
-    "当前批次章节：",
-    JSON.stringify(chapters, null, 2),
+    "当前批次事实包：",
+    JSON.stringify(chapterFact, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "summary": "本批次后项目全局状态，120字内",',
@@ -580,10 +827,10 @@ function plotAgentPrompt(
 
 function timelineAgentPrompt(
   project: ProjectPayload | undefined,
-  prompts: Record<SceneKey, string>
+  prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
@@ -598,8 +845,8 @@ function timelineAgentPrompt(
       null,
       2
     ),
-    "当前批次章节：",
-    JSON.stringify(chapters, null, 2),
+    "当前批次事实包：",
+    JSON.stringify(chapterFact, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "timeline": [{ "text": "时间线节点", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 4 }],',
@@ -610,10 +857,10 @@ function timelineAgentPrompt(
 
 function characterAgentPrompt(
   project: ProjectPayload | undefined,
-  prompts: Record<SceneKey, string>
+  prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
@@ -637,8 +884,8 @@ function characterAgentPrompt(
       null,
       2
     ),
-    "当前批次章节：",
-    JSON.stringify(chapters, null, 2),
+    "当前批次事实包：",
+    JSON.stringify(chapterFact, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "characters": [{',
@@ -664,10 +911,10 @@ function characterAgentPrompt(
 
 function settingAgentPrompt(
   project: ProjectPayload | undefined,
-  prompts: Record<SceneKey, string>
+  prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
@@ -685,8 +932,8 @@ function settingAgentPrompt(
       null,
       2
     ),
-    "当前批次章节：",
-    JSON.stringify(chapters, null, 2),
+    "当前批次事实包：",
+    JSON.stringify(chapterFact, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "unresolved": [{ "text": "伏笔/悬念", "firstSeen": "埋下章节", "lastSeen": "最近提及章节", "status": "进行中", "importance": 4 }],',
@@ -700,10 +947,10 @@ function settingAgentPrompt(
 
 function styleAgentPrompt(
   project: ProjectPayload | undefined,
-  prompts: Record<SceneKey, string>
+  prompts: Record<SceneKey, string>,
+  chapterFact: SavedChapterFact | null
 ) {
   const memory = project?.memory ?? fallbackMemory
-  const chapters = getProjectChapters(project)
 
   return [
     prompts.chapterAnalyze,
@@ -719,8 +966,8 @@ function styleAgentPrompt(
       null,
       2
     ),
-    "当前批次章节：",
-    JSON.stringify(chapters, null, 2),
+    "当前批次事实包：",
+    JSON.stringify(chapterFact, null, 2),
     "请只输出以下 JSON：",
     "{",
     '  "style": [{ "text": "文本特征，不提现实作者", "firstSeen": "首次章节", "lastSeen": "最近章节", "status": "进行中", "importance": 3 }],',

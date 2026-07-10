@@ -366,6 +366,11 @@ const sceneOptions: Array<{
     description: "五路章节 Agent 共用的搜刮原则。",
   },
   {
+    key: "factExtract",
+    label: "事实抽取 Agent",
+    description: "把当前批次原文整理成结构化事实包。",
+  },
+  {
     key: "plotAnalyze",
     label: "剧情 Agent",
     description: "处理大纲推进和剧情摘要。",
@@ -398,7 +403,27 @@ const sceneOptions: Array<{
   {
     key: "continue",
     label: "续写",
-    description: "处理章节续写。",
+    description: "四个续写 Agent 共用的续写原则。",
+  },
+  {
+    key: "continuePlan",
+    label: "章节规划 Agent",
+    description: "处理下一章关键节拍规划。",
+  },
+  {
+    key: "continueDraft",
+    label: "正文续写 Agent",
+    description: "处理下一章正文生成。",
+  },
+  {
+    key: "continueReview",
+    label: "续写自检 Agent",
+    description: "检查正文承接、设定和计划一致性。",
+  },
+  {
+    key: "continueRevise",
+    label: "续写修订 Agent",
+    description: "仅在自检发现严重问题时修订正文。",
   },
 ]
 
@@ -408,7 +433,7 @@ const promptOptions = sceneOptions.map(({ key, label, description }) => ({
   description,
 }))
 const modelSceneOptions = sceneOptions.filter(
-  (scene) => scene.key !== "chapterAnalyze"
+  (scene) => scene.key !== "chapterAnalyze" && scene.key !== "continue"
 )
 
 const defaultSettings: AppSettings = {
@@ -424,6 +449,7 @@ const defaultSettings: AppSettings = {
   ],
   sceneProviderIds: {
     chapterAnalyze: "默认模型",
+    factExtract: "默认模型",
     plotAnalyze: "默认模型",
     timelineAnalyze: "默认模型",
     characterAnalyze: "默认模型",
@@ -431,10 +457,16 @@ const defaultSettings: AppSettings = {
     styleAnalyze: "默认模型",
     memoryCompact: "默认模型",
     continue: "默认模型",
+    continuePlan: "默认模型",
+    continueDraft: "默认模型",
+    continueReview: "默认模型",
+    continueRevise: "默认模型",
   },
   prompts: {
     chapterAnalyze:
       "按批次分析当前章节内容，只保留能长期影响续写的核心信息。基于当前记忆结构提取合并增量，不臆造未出现事实。输出 JSON，不要解释。",
+    factExtract:
+      "你是小说批次事实抽取 Agent。你的任务是把当前批次章节整理成结构化事实包 ChapterFact，供后续剧情、时间线、角色、设定、风格 Agent 分析使用。只基于原文内容抽取事实，不要脑补、不要续写、不要评价文本质量、不要替后续 Agent 做长期价值判断。宁可保留较多事实，也不要提前删掉可能影响后续续写的信息。如果信息不确定，请在 warnings 中说明，不要强行确认。输出 JSON，不要解释。",
     plotAnalyze:
       "只分析剧情推进和大纲变化。保留长期影响续写的主线节点，忽略角色外貌、文风和设定细节。",
     timelineAnalyze:
@@ -449,13 +481,21 @@ const defaultSettings: AppSettings = {
       "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
     continue:
       "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。正文使用标准网文小说分段格式。",
+    continuePlan:
+      "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
+    continueDraft:
+      "根据章节计划和续写上下文写下一章正文。正文必须是具体场景推进，有动作、对话、心理和信息变化，不要写成大纲或总结。",
+    continueReview:
+      "检查下一章草稿是否承接上下文和章节计划。不要重写正文，只指出严重断层、设定冲突、跑偏、字数不足或分段问题。",
+    continueRevise:
+      "根据自检意见修订下一章，只修严重问题。保留原草稿中可用的场景和表达，继续遵守章节计划和项目设定。",
   },
   recentChapterCount: 3,
   targetWords: 3000,
   continueChapterCount: 1,
   autoAnalyzeRecentChapters: true,
   analyzeChapterBatchCount: 10,
-  memoryCompactChapterInterval: 5,
+  memoryCompactChapterInterval: 10,
   analyzeRetryDelaySeconds: 10,
   webdav: {
     enabled: true,
@@ -2844,16 +2884,20 @@ export function NovelWorkbench() {
         .filter((character) => !character.disabled)
         .map((character) => character.id)
     )
-    const providers = getOrderedProviders(
-      settings.sceneProviderIds.continue,
-      settings.providers
-    )
+    const retryProviders = getAvailableProviders(settings.providers)
+    const providerOverrideIds = [
+      undefined,
+      ...retryProviders.map((provider) => provider.id),
+    ]
     const retryDelayMs =
       Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
     let title = writingChapter.title
     let lastError: unknown = null
 
-    for (const [providerIndex, provider] of providers.entries()) {
+    for (const [
+      providerIndex,
+      providerOverrideId,
+    ] of providerOverrideIds.entries()) {
       if (providerIndex > 0) {
         title = writingChapter.title
         content = ""
@@ -2868,12 +2912,19 @@ export function NovelWorkbench() {
       const requestPayload = {
         mode: "continue",
         stream: true,
-        providerOverrideId: provider.id,
+        providerOverrideId,
         project: {
           name: current.name,
           targetWords: effectiveTargetWords,
           recentChapterCount: effectiveRecentChapterCount,
           continuePrompt: effectiveContinuePrompt,
+          continuePrompts: {
+            continue: workspaceSettings.prompts.continue,
+            continuePlan: workspaceSettings.prompts.continuePlan,
+            continueDraft: workspaceSettings.prompts.continueDraft,
+            continueReview: workspaceSettings.prompts.continueReview,
+            continueRevise: workspaceSettings.prompts.continueRevise,
+          },
           focusCharacterIds: workspaceSettings.focusCharacterIds.filter((id) =>
             activeCharacterIds.has(id)
           ),
@@ -2934,16 +2985,16 @@ export function NovelWorkbench() {
               runningAgentId = event.agent
             }
             if (event.type === "agentStart") {
-              updateContinuationAgent(event, "running", provider.id)
+              updateContinuationAgent(event, "running", providerOverrideId)
             }
             if (event.type === "agentDone") {
-              updateContinuationAgent(event, "done", provider.id)
+              updateContinuationAgent(event, "done", providerOverrideId)
             }
             if (event.type === "agentError") {
               if (event.agent && isContinuationAgentKey(event.agent)) {
                 failedAgentId = event.agent
               }
-              updateContinuationAgent(event, "error", provider.id)
+              updateContinuationAgent(event, "error", providerOverrideId)
             }
             if (event.type === "error") {
               throw new Error(event.error || "AI 续写失败")
@@ -3009,7 +3060,7 @@ export function NovelWorkbench() {
       } catch (error) {
         lastError = error
         const retryAgentId = failedAgentId || runningAgentId
-        const nextProvider = providers[providerIndex + 1]
+        const nextProvider = retryProviders[providerIndex]
 
         if (nextProvider) {
           const nextRetryAt = Date.now() + retryDelayMs
@@ -3017,8 +3068,8 @@ export function NovelWorkbench() {
             retryAgentId,
             nextProvider,
             nextRetryAt,
-            providerIndex + 2,
-            providers.length,
+            providerIndex + 1,
+            retryProviders.length,
             error
           )
           await waitAgentRetry(retryAgentId, nextRetryAt)
@@ -3028,7 +3079,7 @@ export function NovelWorkbench() {
         finishContinuationAgentRetries(
           retryAgentId,
           error,
-          providers.length || 1
+          retryProviders.length || 1
         )
       }
     }
@@ -3055,11 +3106,17 @@ export function NovelWorkbench() {
   function updateContinuationAgent(
     event: ReturnType<typeof parseStreamEvent>,
     status: AnalysisAgentStatus["status"],
-    providerId: string
+    providerOverrideId?: string
   ) {
     if (!event.agent || !isContinuationAgentKey(event.agent)) {
       return
     }
+    const providerId = getContinuationAgentProviderId(
+      event.agent,
+      settings.sceneProviderIds,
+      settings.providers,
+      providerOverrideId
+    )
 
     const currentAgent = analysisAgentsRef.current.find(
       (agent) => agent.id === event.agent
@@ -4259,11 +4316,18 @@ function getAgentDetail(result: unknown) {
     return "已完成"
   }
 
-  const value = result as Record<string, unknown>
+  const rawValue = result as Record<string, unknown>
+  const value =
+    rawValue.fact && typeof rawValue.fact === "object"
+      ? (rawValue.fact as Record<string, unknown>)
+      : rawValue
   const parts = [
+    getArrayCount(value.events, "事件"),
     getArrayCount(value.outline, "大纲"),
     getArrayCount(value.timeline, "时间线"),
     getArrayCount(value.characters, "角色"),
+    getArrayCount(value.settings, "设定"),
+    getArrayCount(value.foreshadows, "伏笔"),
     getArrayCount(value.style, "风格"),
     getArrayCount(value.unresolved, "伏笔"),
     getArrayCount(value.goldenFinger, "金手指"),
@@ -4330,6 +4394,36 @@ function getAgentSceneKey(agentId: ChapterAgentKey): SceneKey {
   }
 
   return "styleAnalyze"
+}
+
+function getContinuationAgentSceneKey(agentId: ContinuationAgentKey): SceneKey {
+  if (agentId === "continuePlan") {
+    return "continuePlan"
+  }
+  if (agentId === "continueDraft") {
+    return "continueDraft"
+  }
+  if (agentId === "continueReview") {
+    return "continueReview"
+  }
+
+  return "continueRevise"
+}
+
+function getContinuationAgentProviderId(
+  agentId: ContinuationAgentKey,
+  sceneProviderIds: Record<SceneKey, string>,
+  providers: AiProvider[],
+  providerOverrideId?: string
+) {
+  if (providerOverrideId) {
+    return providerOverrideId
+  }
+
+  const providerId = sceneProviderIds[getContinuationAgentSceneKey(agentId)]
+  return providers.some((provider) => provider.id === providerId)
+    ? providerId
+    : (providers[0]?.id ?? "")
 }
 
 function getProviderName(provider: AiProvider) {
@@ -5172,7 +5266,7 @@ function AiPanel({
                   <CardTitle className="text-sm">AI 搜刮设置</CardTitle>
                   <CardDescription>
                     自动搜刮每次处理 {effectiveAnalyzeBatchCount} 章，每{" "}
-                    {settings.memoryCompactChapterInterval} 次梳理记忆，失败后{" "}
+                    {settings.memoryCompactChapterInterval} 批梳理记忆，失败后{" "}
                     {effectiveAnalyzeRetryDelaySeconds} 秒重试。
                   </CardDescription>
                 </CardHeader>
