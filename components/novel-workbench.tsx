@@ -2782,7 +2782,16 @@ export function NovelWorkbench() {
       // 保存原始内容
       const originalContent = chapter.content
 
-      const formatted = await formatSingleChapter(chapter)
+      // 流式输出，实时预览
+      const formatted = await formatSingleChapter(chapter, (deltaContent) => {
+        // 实时更新章节内容预览
+        if (project) {
+          const previewProject = updateChapterContent(project, chapter.id, {
+            content: deltaContent,
+          })
+          setProject(previewProject)
+        }
+      })
 
       // 保存原始内容到状态（只有整理成功后才保存）
       setFormatOriginalContents((prev) => ({
@@ -2868,7 +2877,8 @@ export function NovelWorkbench() {
   }
 
   async function formatSingleChapter(
-    chapter: NovelProject["chapters"][number]
+    chapter: NovelProject["chapters"][number],
+    onDelta?: (content: string) => void
   ): Promise<string> {
     const response = await fetch("/api/ai", {
       method: "POST",
@@ -2916,6 +2926,8 @@ export function NovelWorkbench() {
 
           if (event.type === "delta" && event.content) {
             content += event.content
+            // 实时回调更新内容
+            onDelta?.(content)
           }
           if (event.type === "error") {
             throw new Error(event.error || "格式整理失败")
@@ -5688,7 +5700,7 @@ function AiPanel({
               ) : (
                 <SparklesIcon data-icon="inline-start" />
               )}
-              整理格式{selectedChapterCount > 0 ? ` (${selectedChapterCount})` : ""}
+              整理格式
             </Button>
           </div>
         </div>
