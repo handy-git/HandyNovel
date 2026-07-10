@@ -96,30 +96,35 @@ type ChapterAgentResult =
       agent: "plot"
       label: string
       elapsedMs: number
+      request: unknown
       data: z.infer<typeof plotAgentResponseSchema>
     }
   | {
       agent: "timeline"
       label: string
       elapsedMs: number
+      request: unknown
       data: z.infer<typeof timelineAgentResponseSchema>
     }
   | {
       agent: "characters"
       label: string
       elapsedMs: number
+      request: unknown
       data: z.infer<typeof characterAgentResponseSchema>
     }
   | {
       agent: "setting"
       label: string
       elapsedMs: number
+      request: unknown
       data: z.infer<typeof settingAgentResponseSchema>
     }
   | {
       agent: "style"
       label: string
       elapsedMs: number
+      request: unknown
       data: z.infer<typeof styleAgentResponseSchema>
     }
 
@@ -331,6 +336,7 @@ export async function streamChapterAnalyze(
                       agent,
                       label: result.label,
                       elapsedMs: result.elapsedMs,
+                      request: result.request,
                       result: result.data,
                     },
                   ])
@@ -545,6 +551,7 @@ async function callChapterAgent(
     agent,
     label: config.label,
     elapsedMs: Date.now() - startedAt,
+    request: body,
     data,
   } as ChapterAgentResult
 }

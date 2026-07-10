@@ -2121,6 +2121,7 @@ export function NovelWorkbench() {
             finishedAt: Date.now(),
             elapsedMs: event.elapsedMs ?? 0,
             detail: getAgentDetail(event.result),
+            request: event.request,
             result: event.result,
             providerId:
               currentAgent?.providerId ||
@@ -4355,6 +4356,7 @@ function parseAnalyzeEvent(line: string) {
       label?: string
       description?: string
       elapsedMs?: number
+      request?: unknown
       result?: unknown
       error?: string
       mode?: "chapterAnalyze"
