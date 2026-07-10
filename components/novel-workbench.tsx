@@ -8047,24 +8047,19 @@ function SettingsPanel({
                         </button>
                         <Button
                           variant="ghost"
-                          className="h-auto flex-1 items-start justify-start p-0 whitespace-normal"
+                          className="h-auto flex-1 items-center justify-start p-0"
                           onClick={() => setEditingProviderId(item.id)}
                         >
-                          <span className="flex min-w-0 flex-1 items-start gap-3">
+                          <span className="flex min-w-0 flex-1 items-center gap-3">
                             <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted text-sm font-medium">
                               {item.name.trim().slice(0, 1) || "模"}
                             </span>
-                            <span className="flex min-w-0 flex-col items-start gap-1">
-                              <span className="text-left text-sm leading-5 font-medium break-all whitespace-normal">
-                                {item.name || "未命名模型"}
-                              </span>
-                              <span className="text-left text-xs leading-5 break-all whitespace-normal text-muted-foreground">
-                                {item.baseUrl || "未配置 Base URL"}
-                              </span>
+                            <span className="text-left text-sm leading-5 font-medium truncate">
+                              {item.name || "未命名模型"}
                             </span>
                           </span>
-                          <span className="flex max-w-64 shrink-0 flex-wrap items-start justify-end gap-2">
-                            <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium whitespace-nowrap text-foreground">
+                          <span className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-4xl border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground">
                               {testing ? (
                                 <Loader2Icon className="size-3 motion-safe:animate-spin" />
                               ) : latency ? (
@@ -8072,9 +8067,6 @@ function SettingsPanel({
                               ) : (
                                 "延时 --"
                               )}
-                            </span>
-                            <span className="rounded-4xl border border-border px-2 py-0.5 text-left text-xs leading-5 font-medium break-all whitespace-normal text-foreground">
-                              {item.model}
                             </span>
                             {active ? (
                               <CheckCircle2Icon data-icon="inline-end" />
