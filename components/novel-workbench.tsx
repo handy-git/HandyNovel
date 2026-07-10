@@ -3497,8 +3497,9 @@ export function NovelWorkbench() {
       return
     }
 
-    const nextActiveChapterId =
-      project?.activeChapterId === activeChapterId ? "" : activeChapterId
+    // 获取当前实际的 activeChapterId
+    const currentActiveId = workspaceSettings.ui.activeChapterId || project?.activeChapterId || ""
+    const nextActiveChapterId = currentActiveId === activeChapterId ? "" : activeChapterId
     setMainTab("ai")
     updateProject({ activeChapterId: nextActiveChapterId })
     const currentProject = useNovelStore.getState().project
