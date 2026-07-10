@@ -4,7 +4,7 @@ import { z } from "zod"
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions"
 
 import { mergeMemory, type Memory } from "@/lib/novel"
-import { getProviderForScene, type SceneKey } from "@/lib/app-settings"
+import { getAppSettings, getProviderForScene, type SceneKey } from "@/lib/app-settings"
 import {
   appendAnalyzeLog,
   findChapterFactByHash,
@@ -281,7 +281,19 @@ export async function streamChapterAnalyze(
                 ])
               )
             )
-            throw error
+            // 事实抽取失败，直接结束，不执行其他 Agent
+            controller.enqueue(
+              encoder.encode(
+                toNdjson([
+                  {
+                    type: "error",
+                    error: message,
+                  },
+                ])
+              )
+            )
+            controller.close()
+            return
           }
         }
 
@@ -671,61 +683,89 @@ async function getOrCreateChapterFact(
     return cached
   }
 
-  const provider = providerOverrideId
-    ? await getProviderById(providerOverrideId)
-    : await getProviderForScene("factExtract")
-
-  if (!isProviderReady(provider)) {
+  // 获取可用的 provider列表
+  const allProviders = (await getAppSettings()).providers.filter(
+    (p) => p.enabled
+  )
+  if (allProviders.length === 0) {
     throw new Error("未配置事实抽取模型，请先检查场景绑定")
   }
 
-  const client = await createClient("factExtract", provider)
-  const body = {
-    ...defaultThinking,
-    model: provider.model,
-    temperature: 0.1,
-    messages: [
-      {
-        role: "system",
-        content:
-          "你是小说批次事实抽取 Agent，只负责从原文抽取事实。不要续写，不要脑补。只输出 JSON。",
-      },
-      {
-        role: "user",
-        content: chapterFactPrompt(project, prompts),
-      },
-    ],
-  } satisfies ChatCompletionCreateParamsNonStreaming
-  const fact = await createLoggedChatCompletionText(
-    client,
-    body,
-    factExtractAgentLabel,
-    {
-      group: "chapterAnalyze",
-      agentId: factExtractAgentId,
-      agentLabel: factExtractAgentLabel,
-      projectId: project?.id,
-      chapterId: chapters.map((chapter) => chapter.id).join(","),
-      chapterTitle: getChapterBatchTitle(chapters),
-    },
-    (content) => chapterFactSchema.parse(parseAiJson(content, "事实抽取"))
-  )
-  const first = chapters[0]
-  const last = chapters.at(-1)
-  const saved = await saveChapterFactByHash(sourceHash, {
-    chapterIds: chapters.map((chapter) => chapter.id),
-    chapterRange: {
-      startIndex: first?.index ?? 0,
-      endIndex: last?.index ?? 0,
-      startTitle: first?.title ?? "",
-      endTitle: last?.title ?? "",
-    },
-    extractorVersion: factExtractorVersion,
-    fact,
-    createdAt: new Date().toISOString(),
-  })
+  // 确定起始 provider
+  const startProvider = providerOverrideId
+    ? allProviders.find((p) => p.id === providerOverrideId) ?? allProviders[0]
+    : await getProviderForScene("factExtract") ?? allProviders[0]
 
-  return saved as SavedChapterFact
+  // 按顺序尝试所有 provider
+  const startIndex = allProviders.findIndex((p) => p.id === startProvider.id)
+  const providersToTry = [
+    ...allProviders.slice(startIndex),
+    ...allProviders.slice(0, startIndex),
+  ]
+
+  let lastError: Error | null = null
+
+  for (const provider of providersToTry) {
+    if (!isProviderReady(provider)) {
+      continue
+    }
+
+    try {
+      const client = await createClient("factExtract", provider)
+      const body = {
+        ...defaultThinking,
+        model: provider.model,
+        temperature: 0.1,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是小说批次事实抽取 Agent，只负责从原文抽取事实。不要续写，不要脑补。只输出 JSON。",
+          },
+          {
+            role: "user",
+            content: chapterFactPrompt(project, prompts),
+          },
+        ],
+      } satisfies ChatCompletionCreateParamsNonStreaming
+      const fact = await createLoggedChatCompletionText(
+        client,
+        body,
+        factExtractAgentLabel,
+        {
+          group: "chapterAnalyze",
+          agentId: factExtractAgentId,
+          agentLabel: factExtractAgentLabel,
+          projectId: project?.id,
+          chapterId: chapters.map((chapter) => chapter.id).join(","),
+          chapterTitle: getChapterBatchTitle(chapters),
+        },
+        (content) => chapterFactSchema.parse(parseAiJson(content, "事实抽取"))
+      )
+      const first = chapters[0]
+      const last = chapters.at(-1)
+      const saved = await saveChapterFactByHash(sourceHash, {
+        chapterIds: chapters.map((chapter) => chapter.id),
+        chapterRange: {
+          startIndex: first?.index ?? 0,
+          endIndex: last?.index ?? 0,
+          startTitle: first?.title ?? "",
+          endTitle: last?.title ?? "",
+        },
+        extractorVersion: factExtractorVersion,
+        fact,
+        createdAt: new Date().toISOString(),
+      })
+
+      return saved as SavedChapterFact
+    } catch (error) {
+      lastError =
+        error instanceof Error ? error : new Error("事实抽取失败")
+      // 继续尝试下一个 provider
+    }
+  }
+
+  throw lastError ?? new Error("所有事实抽取模型均失败")
 }
 
 function createChapterFactHash(
