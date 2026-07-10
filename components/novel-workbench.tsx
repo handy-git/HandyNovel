@@ -8068,9 +8068,6 @@ function SettingsPanel({
                                 "延时 --"
                               )}
                             </span>
-                            {active ? (
-                              <CheckCircle2Icon data-icon="inline-end" />
-                            ) : null}
                           </span>
                         </Button>
                         <Button
