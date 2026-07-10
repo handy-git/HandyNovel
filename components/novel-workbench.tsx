@@ -7710,6 +7710,25 @@ function SettingsPanel({
     })
   }
 
+  function copyProvider(sourceId: string) {
+    const source = settings.providers.find((item) => item.id === sourceId)
+    if (!source) return
+
+    const id = `模型${Date.now()}`
+    setEditingProviderId(id)
+    onChange({
+      ...settings,
+      providers: [
+        ...settings.providers,
+        {
+          ...source,
+          id,
+          name: `${source.name} 副本`,
+        },
+      ],
+    })
+  }
+
   function removeProvider(id: string) {
     if (settings.providers.length <= 1) {
       toast.warning("至少保留一个模型")
@@ -8192,6 +8211,14 @@ function SettingsPanel({
                     >
                       <CheckCircle2Icon data-icon="inline-start" />
                       应用全场景
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={!provider}
+                      onClick={() => provider && copyProvider(provider.id)}
+                    >
+                      <CopyIcon data-icon="inline-start" />
+                      复制
                     </Button>
                     <Button
                       variant="destructive"
