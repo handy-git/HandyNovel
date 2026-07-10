@@ -78,7 +78,7 @@ import type {
   WorkspaceSettings,
   WorkspaceUiSettings,
 } from "@/lib/app-settings"
-import { defaultPrompts, defaultTemperatures } from "@/lib/app-settings"
+import { defaultPrompts, defaultTemperatures } from "@/lib/constants/prompts"
 import type { ModelAnalysisStat } from "@/lib/model-stats"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
