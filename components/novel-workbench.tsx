@@ -8686,6 +8686,7 @@ function FileExplorerPanel({
   const [fileData, setFileData] = useState<unknown>(null)
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     void loadFiles()
@@ -8724,6 +8725,18 @@ function FileExplorerPanel({
     })
   }
 
+  function toggleDir(dirPath: string) {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev)
+      if (next.has(dirPath)) {
+        next.delete(dirPath)
+      } else {
+        next.add(dirPath)
+      }
+      return next
+    })
+  }
+
   const directories = files.filter((f) => f.isDirectory)
   const selectedDir = selectedFile.split("/")[0]
 
@@ -8737,34 +8750,48 @@ function FileExplorerPanel({
         <ResizablePanel defaultSize={20} minSize={15}>
           <ScrollArea className="h-full">
             <div className="p-2">
-              {directories.map((dir) => (
-                <div key={dir.path}>
-                  <div className="rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground">
-                    {dir.name}
+              {directories.map((dir) => {
+                const isDirExpanded = expandedDirs.has(dir.path)
+                return (
+                  <div key={dir.path}>
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
+                      onClick={() => toggleDir(dir.path)}
+                    >
+                      {isDirExpanded ? (
+                        <ChevronDownIcon className="size-3 shrink-0" />
+                      ) : (
+                        <ChevronRightIcon className="size-3 shrink-0" />
+                      )}
+                      {dir.name}
+                    </button>
+                    {isDirExpanded ? (
+                      <div className="ml-4">
+                        {files
+                          .filter(
+                            (f) =>
+                              !f.isDirectory && f.path.startsWith(dir.path + "/")
+                          )
+                          .map((file) => (
+                            <button
+                              key={file.path}
+                              type="button"
+                              className={cn(
+                                "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                                selectedFile === file.path &&
+                                  "bg-muted font-medium"
+                              )}
+                              onClick={() => void loadFileContent(file.path)}
+                            >
+                              {file.name}
+                            </button>
+                          ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="ml-2">
-                    {files
-                      .filter(
-                        (f) =>
-                          !f.isDirectory && f.path.startsWith(dir.path + "/")
-                      )
-                      .map((file) => (
-                        <button
-                          key={file.path}
-                          type="button"
-                          className={cn(
-                            "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
-                            selectedFile === file.path &&
-                              "bg-muted font-medium"
-                          )}
-                          onClick={() => void loadFileContent(file.path)}
-                        >
-                          {file.name}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-              ))}
+                )
+              })}
               {files.filter((f) => !f.isDirectory).length > 0 &&
               directories.length === 0 ? (
                 <div>
