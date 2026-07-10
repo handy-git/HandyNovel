@@ -355,6 +355,16 @@ const defaultPanelVisibility: PanelVisibility = {
   memory: true,
 }
 
+const characterRoleOptions = [
+  { value: "主角", label: "主角" },
+  { value: "女配", label: "女配" },
+  { value: "男配", label: "男配" },
+  { value: "反派", label: "反派" },
+  { value: "伙伴", label: "伙伴" },
+  { value: "工具人", label: "工具人" },
+  { value: "龙套", label: "龙套" },
+]
+
 const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
   [
     { value: "ai", label: "AI", compact: true },
@@ -7774,19 +7784,21 @@ function CharacterPanel({
                       <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-medium text-primary-foreground">
                         {character.name.slice(0, 1) || "人"}
                       </div>
-                      <div className="min-w-0">
-                        <CardTitle className="truncate text-sm">
-                          {character.name}
-                        </CardTitle>
-                        <CardDescription className="truncate">
-                          {character.role || "角色"}
-                        </CardDescription>
-                      </div>
-                      {character.disabled ? (
-                        <Badge variant="outline" className="ml-auto">
-                          已禁用
-                        </Badge>
-                      ) : null}
+                       <div className="min-w-0 flex-1">
+                         <CardTitle className="truncate text-sm">
+                           {character.name}
+                         </CardTitle>
+                       </div>
+                       {character.role ? (
+                         <Badge variant="secondary" className="shrink-0">
+                           {character.role}
+                         </Badge>
+                       ) : null}
+                       {character.disabled ? (
+                         <Badge variant="outline" className="shrink-0">
+                           已禁用
+                         </Badge>
+                       ) : null}
                     </CardHeader>
                   </Card>
                 </button>
@@ -7829,17 +7841,35 @@ function CharacterDetail({
               <div className="flex size-12 items-center justify-center rounded-full bg-primary text-base font-medium text-primary-foreground">
                 {character.name.slice(0, 1) || "人"}
               </div>
-              <div className="min-w-0">
-                <EditableTitle
-                  value={character.name}
-                  onSave={(value) => updateText("name", value)}
-                />
-                <EditableDescription
-                  value={character.role}
-                  placeholder="角色"
-                  onSave={(value) => updateText("role", value)}
-                />
-              </div>
+               <div className="min-w-0">
+                 <EditableTitle
+                   value={character.name}
+                   onSave={(value) => updateText("name", value)}
+                 />
+                 <Select
+                   value={character.role || ""}
+                   onValueChange={(value) => updateText("role", value)}
+                 >
+                   <SelectTrigger className="mt-1 h-7 w-28 border-none text-xs text-muted-foreground shadow-none">
+                     <SelectValue placeholder="设置身份" />
+                   </SelectTrigger>
+                   <SelectContent>
+                     {characterRoleOptions.map((option) => (
+                       <SelectItem key={option.value} value={option.value}>
+                         {option.label}
+                       </SelectItem>
+                     ))}
+                     {character.role &&
+                     !characterRoleOptions.some(
+                       (option) => option.value === character.role
+                     ) ? (
+                       <SelectItem value={character.role}>
+                         {character.role}
+                       </SelectItem>
+                     ) : null}
+                   </SelectContent>
+                 </Select>
+               </div>
               <Toggle
                 pressed={character.disabled ?? false}
                 variant="outline"
