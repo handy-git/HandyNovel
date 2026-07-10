@@ -7848,7 +7848,7 @@ function CharacterDetail({
                  />
                  <Select
                    value={character.role || ""}
-                   onValueChange={(value) => updateText("role", value)}
+                   onValueChange={(value) => value && updateText("role", value)}
                  >
                    <SelectTrigger className="mt-1 h-7 w-28 border-none text-xs text-muted-foreground shadow-none">
                      <SelectValue placeholder="设置身份" />
