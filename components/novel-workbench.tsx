@@ -11,6 +11,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CheckCircle2Icon,
+  CopyIcon,
   Trash2Icon,
   DownloadIcon,
   EyeIcon,
@@ -35,6 +36,8 @@ import {
   UserIcon,
 } from "lucide-react"
 import Image from "next/image"
+import { JsonView, allExpanded, collapseAllNested } from "react-json-view-lite"
+import "react-json-view-lite/dist/index.css"
 import {
   useEffect,
   useMemo,
@@ -234,6 +237,7 @@ type AnalysisAgentStatus = {
   finishedAt: number
   elapsedMs: number
   detail: string
+  request?: unknown
   result?: unknown
   providerId?: string
   providerText?: string
@@ -4570,16 +4574,54 @@ function markAgentsRetrying(
   )
 }
 
-function formatAgentResult(agent: AnalysisAgentStatus) {
-  if (agent.status === "error") {
-    return agent.detail || "执行失败"
-  }
-  if (!agent.result) {
-    return agent.detail || "暂无结果"
+function AgentResultCard({ agent }: { agent: AnalysisAgentStatus }) {
+  const [expanded, setExpanded] = useState(false)
+
+  function copyToClipboard() {
+    const text = agent.result ? JSON.stringify(agent.result, null, 2) : ""
+    navigator.clipboard.writeText(text).then(() => {
+      toast.success("已复制到剪贴板")
+    })
   }
 
-  const text = JSON.stringify(agent.result, null, 2)
-  return text.length > 900 ? `${text.slice(0, 900)}...` : text
+  if (agent.status === "error") {
+    return <div className="text-xs">{agent.detail || "执行失败"}</div>
+  }
+
+  if (!agent.result) {
+    return <div className="text-xs">{agent.detail || "暂无结果"}</div>
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between border-b pb-1">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium">响应结果</span>
+          <button
+            type="button"
+            className="rounded px-1.5 py-0.5 text-xs hover:bg-muted"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? "全部收起" : "全部展开"}
+          </button>
+        </div>
+        <button
+          type="button"
+          className="rounded p-1 hover:bg-muted"
+          onClick={copyToClipboard}
+          title="复制"
+        >
+          <CopyIcon className="size-3" />
+        </button>
+      </div>
+      <div className="max-h-60 overflow-auto text-xs">
+        <JsonView
+          data={agent.result}
+          shouldExpandNode={expanded ? allExpanded : collapseAllNested}
+        />
+      </div>
+    </div>
+  )
 }
 
 function formatElapsed(startedAt: number, now: number) {
@@ -6189,8 +6231,8 @@ function AgentProgressList({
                   </button>
                   {agent.status !== "running" &&
                   openResultAgentId === agent.id ? (
-                    <span className="absolute right-0 bottom-full z-50 mb-2 max-h-72 w-72 overflow-y-auto rounded-md border bg-popover p-3 text-left text-xs leading-5 whitespace-pre-wrap text-popover-foreground shadow-lg">
-                      {formatAgentResult(agent)}
+                    <span className="absolute right-0 bottom-full z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
+                      <AgentResultCard agent={agent} />
                     </span>
                   ) : null}
                 </span>

@@ -88,6 +88,7 @@
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-dropzone": "^15.0.0",
+    "react-json-view-lite": "^2.5.0",
     "react-resizable-panels": "^4.12.1",
     "shadcn": "^4.13.0",
     "slugify": "^1.6.9",
