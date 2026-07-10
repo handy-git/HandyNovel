@@ -8061,15 +8061,15 @@ function SettingsPanel({
                             </span>
                           </span>
                           <span className="flex shrink-0 items-center gap-2">
-                            <span className="rounded-4xl border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground">
-                              {testing ? (
-                                <Loader2Icon className="size-3 motion-safe:animate-spin" />
-                              ) : latency ? (
-                                `${latency} ms`
-                              ) : (
-                                "延时 --"
-                              )}
-                            </span>
+                            {testing || latency ? (
+                              <span className="rounded-4xl border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground">
+                                {testing ? (
+                                  <Loader2Icon className="size-3 motion-safe:animate-spin" />
+                                ) : latency ? (
+                                  `${latency} ms`
+                                ) : null}
+                              </span>
+                            ) : null}
                           </span>
                         </Button>
                         <Button
