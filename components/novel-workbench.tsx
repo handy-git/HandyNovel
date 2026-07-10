@@ -6429,7 +6429,7 @@ function AgentProgressList({
                   </button>
                   {agent.status !== "running" &&
                   openResultAgentId === agent.id ? (
-                    <span className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[min(24rem,calc(100vh-10rem))] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
+                    <span className="absolute right-0 bottom-full z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] max-h-[min(24rem,calc(100vh-10rem))] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
                       <AgentResultCard agent={agent} />
                     </span>
                   ) : null}
