@@ -19,6 +19,7 @@ import {
   type AiProvider,
   type SceneKey,
 } from "@/lib/app-settings"
+import { appendAgentLog } from "@/lib/workspace"
 
 export const characterSchema = z.object({
   id: z.string().optional(),
@@ -137,6 +138,15 @@ export class AiResponseFormatError extends Error {
   }
 }
 
+export type AiAgentLogContext = {
+  group: "chapterAnalyze" | "continuation"
+  agentId: string
+  agentLabel: string
+  projectId?: string
+  chapterId?: string
+  chapterTitle?: string
+}
+
 export async function createClient(
   scene: SceneKey,
   selectedProvider?: AiProvider
@@ -168,6 +178,71 @@ export async function createChatCompletionText(
   })
 
   return getChatCompletionText(completion, scene)
+}
+
+export async function createLoggedChatCompletionText(
+  client: OpenAI,
+  body: ChatCompletionCreateParamsNonStreaming,
+  scene: string,
+  logContext: AiAgentLogContext
+): Promise<string>
+export async function createLoggedChatCompletionText<T>(
+  client: OpenAI,
+  body: ChatCompletionCreateParamsNonStreaming,
+  scene: string,
+  logContext: AiAgentLogContext,
+  parseContent: (content: string) => T
+): Promise<T>
+export async function createLoggedChatCompletionText<T>(
+  client: OpenAI,
+  body: ChatCompletionCreateParamsNonStreaming,
+  scene: string,
+  logContext: AiAgentLogContext,
+  parseContent?: (content: string) => T
+) {
+  const startedAt = new Date().toISOString()
+  let rawResponse = ""
+  let content = ""
+
+  try {
+    const { data, response } = await client.chat.completions
+      .create({
+        ...body,
+        stream: false,
+      })
+      .withResponse()
+    rawResponse = (await readResponseText(response)) || stringifyRaw(data)
+    content = getChatCompletionText(data, scene)
+    const parsed = parseContent ? parseContent(content) : content
+    await appendAgentLog({
+      ...logContext,
+      status: "success",
+      request: body,
+      response: {
+        content,
+        rawResponse,
+        parsed,
+      },
+      startedAt,
+      endedAt: new Date().toISOString(),
+    })
+
+    return parsed
+  } catch (error) {
+    await appendAgentLog({
+      ...logContext,
+      status: "error",
+      request: body,
+      response: {
+        content,
+        rawResponse,
+      },
+      error,
+      startedAt,
+      endedAt: new Date().toISOString(),
+    })
+    throw error
+  }
 }
 
 export async function createChatCompletionTextWithRaw(

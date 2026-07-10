@@ -1,4 +1,5 @@
 import { z } from "zod"
+import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions"
 
 import { mergeMemory, type Memory } from "@/lib/novel"
 import { getProviderForScene, type SceneKey } from "@/lib/app-settings"
@@ -6,8 +7,8 @@ import { appendAnalyzeLog } from "@/lib/workspace"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 import {
   characterSchema,
-  createChatCompletionText,
   createClient,
+  createLoggedChatCompletionText,
   createReturnedMemoryItem,
   defaultThinking,
   fallbackMemory,
@@ -250,9 +251,9 @@ export async function streamChapterAnalyze(
         const chapters = getProjectChapters(project)
         await appendAnalyzeLog({
           projectId: project?.id,
+          chapters,
           chapterId: chapters.map((chapter) => chapter.id).join(","),
           chapterTitle: getChapterBatchTitle(chapters),
-          request: { mode: "chapterAnalyze", project, stream: true },
           response: data,
         }).catch(() => undefined)
         controller.enqueue(
@@ -390,31 +391,42 @@ async function callChapterAgent(
   }
 
   const client = await createClient(config.scene, provider)
-  const content = await createChatCompletionText(
+  const chapters = getProjectChapters(project)
+  const body = {
+    ...defaultThinking,
+    model: provider.model,
+    temperature: 0.2,
+    messages: [
+      {
+        role: "system",
+        content: config.system,
+      },
+      {
+        role: "user",
+        content: config.prompt(project, prompts),
+      },
+    ],
+  } satisfies ChatCompletionCreateParamsNonStreaming
+  const data = await createLoggedChatCompletionText(
     client,
+    body,
+    config.label,
     {
-      ...defaultThinking,
-      model: provider.model,
-      temperature: 0.2,
-      messages: [
-        {
-          role: "system",
-          content: config.system,
-        },
-        {
-          role: "user",
-          content: config.prompt(project, prompts),
-        },
-      ],
+      group: "chapterAnalyze",
+      agentId: agent,
+      agentLabel: config.label,
+      projectId: project?.id,
+      chapterId: chapters.map((chapter) => chapter.id).join(","),
+      chapterTitle: getChapterBatchTitle(chapters),
     },
-    config.label
+    (content) => config.schema.parse(parseAiJson(content, config.label))
   )
 
   return {
     agent,
     label: config.label,
     elapsedMs: Date.now() - startedAt,
-    data: config.schema.parse(parseAiJson(content, config.label)),
+    data,
   } as ChapterAgentResult
 }
 

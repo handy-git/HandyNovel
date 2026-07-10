@@ -70,8 +70,10 @@ export async function saveProject(
 
   await fs.ensureDir(projectDir)
   await fs.ensureDir(path.join(projectDir, "记忆"))
-  await fs.ensureDir(path.join(projectDir, "技能"))
   await fs.ensureDir(path.join(projectDir, "日志"))
+  await fs.ensureDir(path.join(projectDir, "日志", "章节"))
+  await fs.ensureDir(path.join(projectDir, "日志", "搜刮"))
+  await fs.ensureDir(path.join(projectDir, "日志", "续写"))
   await fs.remove(path.join(projectDir, "草稿"))
   await fs.writeJson(getProjectPath(projectDir), savedProject, {
     spaces: 2,
@@ -85,7 +87,6 @@ export async function saveProject(
   )
   await writeMemoryFiles(projectDir, savedProject.memory)
   await writeAnalysisState(projectDir, savedProject)
-  await writeSkillFiles(projectDir, savedProject)
   await fs.writeFile(
     path.join(projectDir, "导出.txt"),
     buildExportText(savedProject),
@@ -164,79 +165,112 @@ async function writeMemoryFiles(projectDir: string, memory: Memory) {
   })
 }
 
-async function writeSkillFiles(projectDir: string, project: NovelProject) {
-  const skillDir = path.join(projectDir, "技能")
-  await fs.writeFile(
-    path.join(skillDir, "风格技能.md"),
-    [
-      `# ${project.name} 风格技能`,
-      "",
-      "续写时遵守以下文本特征：",
-      ...project.memory.style.map((item) => `- ${item.text}`),
-      "",
-      "约束：只延续当前项目风格，不声称模仿现实作者。",
-    ].join("\n"),
-    "utf8"
-  )
-  await fs.writeFile(
-    path.join(skillDir, "角色技能.md"),
-    [
-      `# ${project.name} 角色技能`,
-      "",
-      "续写时保持以下角色状态和关系：",
-      ...project.memory.characters.map(
-        (item) => `- ${item.name}：${item.summary || item.role}`
-      ),
-    ].join("\n"),
-    "utf8"
-  )
-  await fs.writeFile(
-    path.join(skillDir, "剧情技能.md"),
-    [
-      `# ${project.name} 剧情技能`,
-      "",
-      "主线大纲：",
-      ...project.memory.outline.map((item) => `- ${item.text}`),
-      "",
-      "未解伏笔：",
-      ...project.memory.unresolved.map((item) => `- ${item.text}`),
-      "",
-      "金手指与限制：",
-      ...project.memory.goldenFinger.map((item) => `- ${item.text}`),
-      ...project.memory.constraints.map((item) => `- ${item.text}`),
-    ].join("\n"),
-    "utf8"
-  )
-}
-
 export async function appendAnalyzeLog({
   projectId,
+  chapters,
   chapterId,
   chapterTitle,
-  request,
   response,
 }: {
   projectId?: string
+  chapters?: Array<{ id?: string; index?: number; title?: string }>
   chapterId?: string
   chapterTitle?: string
-  request: unknown
   response: unknown
 }) {
   const root = projectId
     ? await getWorkspaceRoot()
     : path.join((await getWorkspaceState()).workspacePath, appDirName)
-  const logDir = path.join(root, "日志")
-  const fileName = `${sanitizeFileName(chapterId || "章节")}.json`
+  const logDir = path.join(root, "日志", "章节")
+  const logChapters =
+    chapters && chapters.length > 0
+      ? chapters
+      : [{ id: chapterId, title: chapterTitle }]
+
+  await fs.ensureDir(logDir)
+  await Promise.all(
+    logChapters.map((chapter) =>
+      fs.writeJson(
+        path.join(
+          logDir,
+          `${sanitizeFileName(getChapterSummaryLogName(chapter))}.json`
+        ),
+        {
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+          chapterIndex: chapter.index,
+          batch: logChapters.map((item) => ({
+            id: item.id,
+            title: item.title,
+            index: item.index,
+          })),
+          ...summarizeAnalyzeLog(response),
+          updatedAt: new Date().toISOString(),
+        },
+        { spaces: 2 }
+      )
+    )
+  )
+}
+
+export async function appendAgentLog({
+  group,
+  agentId,
+  agentLabel,
+  projectId,
+  chapterId,
+  chapterTitle,
+  status,
+  request,
+  response,
+  error,
+  startedAt,
+  endedAt,
+}: {
+  group: "chapterAnalyze" | "continuation"
+  agentId: string
+  agentLabel: string
+  projectId?: string
+  chapterId?: string
+  chapterTitle?: string
+  status: "success" | "error"
+  request: unknown
+  response?: unknown
+  error?: unknown
+  startedAt: string
+  endedAt: string
+}) {
+  const root = projectId
+    ? await getWorkspaceRoot()
+    : path.join((await getWorkspaceState()).workspacePath, appDirName)
+  const groupDir = group === "chapterAnalyze" ? "搜刮" : "续写"
+  const logDir = path.join(root, "日志", groupDir)
+  const baseName = [
+    getChapterLogName(chapterTitle || chapterId || "章节"),
+    getAgentLogName(agentLabel),
+    status === "error" ? "失败" : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+  const filePath = await getAvailableLogPath(logDir, baseName)
 
   await fs.ensureDir(logDir)
   await fs.writeJson(
-    path.join(logDir, fileName),
+    filePath,
     {
+      group,
+      agentId,
+      agentLabel,
+      projectId,
       chapterId,
       chapterTitle,
+      status,
       request,
       response,
-      createdAt: new Date().toISOString(),
+      error: normalizeLogError(error),
+      startedAt,
+      endedAt,
+      elapsedMs: new Date(endedAt).getTime() - new Date(startedAt).getTime(),
     },
     { spaces: 2 }
   )
@@ -248,4 +282,102 @@ function getProjectPath(projectDir: string) {
 
 function sanitizeFileName(value: string) {
   return value.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "章节"
+}
+
+function getChapterLogName(value: string) {
+  const text = value.trim()
+  const match = text.match(/第\s*[^\s,，、：:]+?\s*章/)
+
+  return match?.[0].replace(/\s+/g, " ") || text || "章节"
+}
+
+function getChapterSummaryLogName(chapter: {
+  id?: string
+  index?: number
+  title?: string
+}) {
+  if (typeof chapter.index === "number" && chapter.index > 0) {
+    return `第 ${chapter.index} 章`
+  }
+
+  return getChapterLogName(chapter.title || chapter.id || "章节")
+}
+
+function getAgentLogName(value: string) {
+  return value.replace(/\s*Agent\s*$/i, "").trim()
+}
+
+function summarizeAnalyzeLog(response: unknown) {
+  const data = response as {
+    note?: string
+    memory?: Partial<Memory>
+    agents?: Array<{ id?: string; label?: string; elapsedMs?: number }>
+  }
+  const memory = data.memory
+
+  return {
+    note: data.note,
+    memory: memory
+      ? {
+          summary: memory.summary ?? "",
+          counts: {
+            outline: memory.outline?.length ?? 0,
+            characters: memory.characters?.length ?? 0,
+            style: memory.style?.length ?? 0,
+            timeline: memory.timeline?.length ?? 0,
+            unresolved: memory.unresolved?.length ?? 0,
+            goldenFinger: memory.goldenFinger?.length ?? 0,
+            worldbuilding: memory.worldbuilding?.length ?? 0,
+            constraints: memory.constraints?.length ?? 0,
+          },
+          highlights: {
+            outline: memory.outline?.slice(0, 5) ?? [],
+            characters: memory.characters?.slice(0, 5) ?? [],
+            timeline: memory.timeline?.slice(0, 5) ?? [],
+            unresolved: memory.unresolved?.slice(0, 5) ?? [],
+            goldenFinger: memory.goldenFinger?.slice(0, 5) ?? [],
+            worldbuilding: memory.worldbuilding?.slice(0, 5) ?? [],
+            constraints: memory.constraints?.slice(0, 5) ?? [],
+          },
+          analyzedChapterIds: memory.analyzedChapterIds ?? [],
+        }
+      : undefined,
+    agents: data.agents ?? [],
+  }
+}
+
+async function getAvailableLogPath(logDir: string, baseName: string) {
+  let index = 1
+  let filePath = path.join(logDir, `${sanitizeFileName(baseName)}.json`)
+
+  while (await fs.pathExists(filePath)) {
+    index += 1
+    filePath = path.join(
+      logDir,
+      `${sanitizeFileName(`${baseName} ${index}`)}.json`
+    )
+  }
+
+  return filePath
+}
+
+function normalizeLogError(error: unknown) {
+  if (!error) {
+    return undefined
+  }
+
+  if (error instanceof Error) {
+    const details = Object.fromEntries(
+      Object.entries(error as unknown as Record<string, unknown>)
+    )
+
+    return {
+      ...details,
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+    }
+  }
+
+  return error
 }

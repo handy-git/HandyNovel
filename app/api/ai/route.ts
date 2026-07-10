@@ -90,22 +90,12 @@ export async function POST(request: Request) {
           : []
     await appendAnalyzeLog({
       projectId: project?.id,
+      chapters,
       chapterId: chapters.map((chapter) => chapter.id).join(","),
       chapterTitle:
         chapters.length > 1
           ? `第${chapters[0]?.index ?? "?"}-${chapters.at(-1)?.index ?? "?"}章`
           : chapters[0]?.title,
-      request: parsed.data,
-      response: data,
-    }).catch(() => undefined)
-  }
-
-  if (mode === "memoryCompact") {
-    await appendAnalyzeLog({
-      projectId: project?.id,
-      chapterId: "memory-compact",
-      chapterTitle: "记忆梳理",
-      request: parsed.data,
       response: data,
     }).catch(() => undefined)
   }

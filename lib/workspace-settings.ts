@@ -5,6 +5,7 @@ import fs from "fs-extra"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import {
   getAppSettings,
+  getWorkspaceSettingsOverrides,
   normalizeWorkspaceSettings,
   type WorkspaceSettings,
 } from "@/lib/app-settings"
@@ -41,8 +42,15 @@ export async function saveWorkspaceSettings(
   }
 
   const normalized = normalizeWorkspaceSettings(settings, appSettings)
+  const overrides = getWorkspaceSettingsOverrides(normalized, appSettings)
+
+  if (Object.keys(overrides).length === 0) {
+    await fs.remove(settingsPath)
+    return normalized
+  }
+
   await fs.ensureDir(path.dirname(settingsPath))
-  await fs.writeJson(settingsPath, normalized, { spaces: 2 })
+  await fs.writeJson(settingsPath, overrides, { spaces: 2 })
 
   return normalized
 }

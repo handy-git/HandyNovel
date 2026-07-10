@@ -105,7 +105,7 @@ export const defaultPrompts: Record<SceneKey, string> = {
   memoryCompact:
     "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
   continue:
-    "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。输出章节标题和正文。",
+    "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。输出章节标题和正文，正文使用标准网文小说分段格式。",
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -124,8 +124,16 @@ export async function getAppSettings(): Promise<AppSettings> {
 
 export async function saveAppSettings(settings: Partial<AppSettings>) {
   const normalized = normalizeSettings(settings)
+  const settingsPath = await getSettingsPath()
+  const overrides = getAppSettingsOverrides(normalized)
+
+  if (Object.keys(overrides).length === 0) {
+    await fs.remove(settingsPath)
+    return normalized
+  }
+
   await fs.ensureDir(await getConfigDir())
-  await fs.writeJson(await getSettingsPath(), normalized, { spaces: 2 })
+  await fs.writeJson(settingsPath, overrides, { spaces: 2 })
 
   return normalized
 }
@@ -287,6 +295,129 @@ export function normalizeWorkspaceSettings(
     },
     ui: normalizeWorkspaceUi(settings.ui),
   }
+}
+
+export function getWorkspaceSettingsOverrides(
+  settings: WorkspaceSettings,
+  fallback: AppSettings
+) {
+  const overrides: Record<string, unknown> = {}
+  const prompts = getChangedSceneValues(settings.prompts, fallback.prompts)
+  const defaultUi = normalizeWorkspaceUi(undefined)
+
+  if (Object.keys(prompts).length > 0) {
+    overrides.prompts = prompts
+  }
+  if (settings.recentChapterCount !== fallback.recentChapterCount) {
+    overrides.recentChapterCount = settings.recentChapterCount
+  }
+  if (settings.targetWords !== fallback.targetWords) {
+    overrides.targetWords = settings.targetWords
+  }
+  if (settings.continueChapterCount !== fallback.continueChapterCount) {
+    overrides.continueChapterCount = settings.continueChapterCount
+  }
+  if (settings.analyzeChapterBatchCount !== fallback.analyzeChapterBatchCount) {
+    overrides.analyzeChapterBatchCount = settings.analyzeChapterBatchCount
+  }
+  if (
+    settings.memoryCompactChapterInterval !==
+    fallback.memoryCompactChapterInterval
+  ) {
+    overrides.memoryCompactChapterInterval =
+      settings.memoryCompactChapterInterval
+  }
+  if (settings.analyzeRetryDelaySeconds !== fallback.analyzeRetryDelaySeconds) {
+    overrides.analyzeRetryDelaySeconds = settings.analyzeRetryDelaySeconds
+  }
+  if (settings.focusCharacterIds.length > 0) {
+    overrides.focusCharacterIds = settings.focusCharacterIds
+  }
+  if (settings.upload.url || settings.upload.apiKey) {
+    overrides.upload = settings.upload
+  }
+  if (!isSameJson(settings.ui, defaultUi)) {
+    overrides.ui = settings.ui
+  }
+
+  return overrides
+}
+
+function getAppSettingsOverrides(settings: AppSettings) {
+  const fallback = defaultSettings()
+  const fallbackProviderId =
+    settings.providers[0]?.id ?? fallback.providers[0].id
+  const sceneProviderIds = getChangedSceneValues(
+    settings.sceneProviderIds,
+    normalizeSceneProviderIds(undefined, fallbackProviderId)
+  )
+  const prompts = getChangedSceneValues(settings.prompts, defaultPrompts)
+  const overrides: Record<string, unknown> = {}
+
+  if (!isSameJson(settings.providers, fallback.providers)) {
+    overrides.providers = settings.providers
+  }
+  if (Object.keys(sceneProviderIds).length > 0) {
+    overrides.sceneProviderIds = sceneProviderIds
+  }
+  if (Object.keys(prompts).length > 0) {
+    overrides.prompts = prompts
+  }
+  if (settings.recentChapterCount !== fallback.recentChapterCount) {
+    overrides.recentChapterCount = settings.recentChapterCount
+  }
+  if (settings.targetWords !== fallback.targetWords) {
+    overrides.targetWords = settings.targetWords
+  }
+  if (settings.continueChapterCount !== fallback.continueChapterCount) {
+    overrides.continueChapterCount = settings.continueChapterCount
+  }
+  if (
+    settings.autoAnalyzeRecentChapters !== fallback.autoAnalyzeRecentChapters
+  ) {
+    overrides.autoAnalyzeRecentChapters = settings.autoAnalyzeRecentChapters
+  }
+  if (settings.analyzeChapterBatchCount !== fallback.analyzeChapterBatchCount) {
+    overrides.analyzeChapterBatchCount = settings.analyzeChapterBatchCount
+  }
+  if (
+    settings.memoryCompactChapterInterval !==
+    fallback.memoryCompactChapterInterval
+  ) {
+    overrides.memoryCompactChapterInterval =
+      settings.memoryCompactChapterInterval
+  }
+  if (settings.analyzeRetryDelaySeconds !== fallback.analyzeRetryDelaySeconds) {
+    overrides.analyzeRetryDelaySeconds = settings.analyzeRetryDelaySeconds
+  }
+  if (!isSameJson(settings.webdav, fallback.webdav)) {
+    overrides.webdav = settings.webdav
+  }
+  if (!isSameJson(settings.webdavSync, fallback.webdavSync)) {
+    overrides.webdavSync = settings.webdavSync
+  }
+
+  return overrides
+}
+
+function getChangedSceneValues(
+  settings: Record<SceneKey, string>,
+  fallback: Record<SceneKey, string>
+) {
+  return sceneKeys.reduce(
+    (result, scene) => {
+      if (settings[scene] !== fallback[scene]) {
+        result[scene] = settings[scene]
+      }
+
+      return result
+    },
+    {} as Partial<Record<SceneKey, string>>
+  )
+}
+
+function isSameJson(left: unknown, right: unknown) {
+  return JSON.stringify(left) === JSON.stringify(right)
 }
 
 function normalizeWorkspaceUi(
