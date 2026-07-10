@@ -5371,11 +5371,6 @@ function AiPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">AI 搜刮设置</CardTitle>
-                  <CardDescription>
-                    自动搜刮每次处理 {effectiveAnalyzeBatchCount} 章，每{" "}
-                    {settings.memoryCompactChapterInterval} 批梳理记忆，失败后{" "}
-                    {effectiveAnalyzeRetryDelaySeconds} 秒重试。
-                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
@@ -5444,11 +5439,6 @@ function AiPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">续写设置</CardTitle>
-                  <CardDescription>
-                    当前 {effectiveTargetWords.toLocaleString()} 字 / 最近{" "}
-                    {effectiveRecentChapterCount} 章 / 续写{" "}
-                    {effectiveContinueChapterCount} 章
-                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
@@ -5527,9 +5517,6 @@ function AiPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">提示词设置</CardTitle>
-                  <CardDescription>
-                    当前工作目录会覆盖全局提示词。
-                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <PromptFields
@@ -5549,7 +5536,6 @@ function AiPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">上传设置</CardTitle>
-                  <CardDescription>章节上传接口和 X-Api-Key。</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
@@ -8232,7 +8218,6 @@ function SettingsPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">场景绑定</CardTitle>
-                  <CardDescription>不同功能可以使用不同模型。</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
@@ -8267,7 +8252,6 @@ function SettingsPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">提示词</CardTitle>
-                  <CardDescription>系统级默认提示词。</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <PromptFields
@@ -8292,7 +8276,6 @@ function SettingsPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">AI 搜刮参数</CardTitle>
-                  <CardDescription>系统级默认搜刮参数。</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
@@ -8366,7 +8349,6 @@ function SettingsPanel({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">续写参数</CardTitle>
-                  <CardDescription>系统级默认续写参数。</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <FieldGroup>
