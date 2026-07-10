@@ -1,3 +1,4 @@
+/** 章节数据结构 */
 export type Chapter = {
   id: string
   index: number
@@ -7,6 +8,7 @@ export type Chapter = {
   uploadedAt?: string
 }
 
+/** 角色档案 */
 export type CharacterProfile = {
   id: string
   name: string
@@ -25,8 +27,10 @@ export type CharacterProfile = {
   notes: string[]
 }
 
+/** 记忆条目状态 */
 export type MemoryItemStatus = "进行中" | "已解决" | "已废弃"
 
+/** 记忆条目 */
 export type MemoryItem = {
   id: string
   text: string
@@ -39,6 +43,7 @@ export type MemoryItem = {
 export type MemoryItemInput =
   string | (Partial<Omit<MemoryItem, "text">> & { text: string })
 
+/** 项目记忆结构 - 存储AI搜刮后的结构化信息 */
 export type Memory = {
   summary: string
   outline: MemoryItem[]
@@ -73,11 +78,13 @@ export type MemoryInput = Partial<
   constraints?: MemoryItemInput[]
 }
 
+/** 草稿数据 */
 export type Draft = {
   title: string
   content: string
 }
 
+/** 小说项目完整数据结构 */
 export type NovelProject = {
   id: string
   name: string
@@ -96,11 +103,14 @@ export type NovelProjectInput = Omit<NovelProject, "memory"> & {
   memory: MemoryInput
 }
 
+/** 章节标题匹配模式 - 支持中文章节编号 */
 const titlePattern =
   /^\s*((第[零〇一二两三四五六七八九十百千万\d]+[章节回卷集部篇].{0,40})|([序楔尾番外终][章声篇]?.{0,30}))\s*$/
 
-const sentencePattern = /[^。！？!?；;]+[。！？!?；;]?/g
-
+/**
+ * 将TXT文本按章节标题分割
+ * 如果没有识别到章节标题，则按5000字分割
+ */
 export function splitNovel(text: string): Chapter[] {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim()
   if (!normalized) {
@@ -133,6 +143,11 @@ export function splitNovel(text: string): Chapter[] {
   })
 }
 
+/**
+ * 创建新的小说项目
+ * @param fileName 文件名
+ * @param text TXT文本内容
+ */
 export function createProject(fileName: string, text: string): NovelProject {
   const chapters = splitNovel(text)
   const now = new Date().toISOString()
@@ -154,6 +169,7 @@ export function createProject(fileName: string, text: string): NovelProject {
   }
 }
 
+/** 创建空的记忆结构 */
 export function createEmptyMemory(): Memory {
   return {
     summary: "",
@@ -169,10 +185,10 @@ export function createEmptyMemory(): Memory {
   }
 }
 
-export function touchProject(project: NovelProject): NovelProject {
-  return { ...project, updatedAt: new Date().toISOString() }
-}
-
+/**
+ * 标准化项目数据
+ * 确保 memory 结构完整，sourceChapterCount 有默认值
+ */
 export function normalizeProject(project: NovelProjectInput): NovelProject {
   return {
     ...project,
@@ -181,110 +197,10 @@ export function normalizeProject(project: NovelProjectInput): NovelProject {
   }
 }
 
-export function analyzeNovel(fileName: string, chapters: Chapter[]): Memory {
-  const firstChapter = chapters[0]
-  const lastChapter = chapters.at(-1)
-  const totalWords = chapters.reduce(
-    (sum, chapter) => sum + chapter.wordCount,
-    0
-  )
-  const sample = getSampleText(chapters)
-  const sentences = sample.match(sentencePattern)?.slice(0, 8) ?? []
-  const names = extractNames(sample)
-
-  return {
-    summary:
-      chapters.length === 0
-        ? "暂无正文。"
-        : `${fileName.replace(/\.[^.]+$/, "")} 已导入 ${chapters.length} 章，约 ${totalWords.toLocaleString()} 字。当前阅读范围从「${firstChapter?.title}」推进到「${lastChapter?.title}」。`,
-    outline: chapters.slice(0, 8).map((chapter) => {
-      const preview =
-        chapter.content.match(sentencePattern)?.slice(0, 2).join("") ??
-        chapter.content.slice(0, 80)
-      return createMemoryItem(
-        `${chapter.title}：${preview || "章节内容较短，待补充摘要。"}`,
-        chapter.title,
-        chapter.title
-      )
-    }),
-    characters:
-      names.length > 0
-        ? names.slice(0, 10).map((name, index) =>
-            createCharacterProfile({
-              name,
-              role: index === 0 ? "主角候选" : "高频角色",
-              summary: "从全文高频姓名中识别，关系与状态待校准。",
-              firstSeen: firstChapter?.title ?? "",
-              lastSeen: lastChapter?.title ?? "",
-            })
-          )
-        : [
-            createCharacterProfile({
-              name: "主角",
-              role: "主角",
-              summary: "从全文高频姓名中未能稳定识别，建议手动补充。",
-              firstSeen: firstChapter?.title ?? "",
-              lastSeen: lastChapter?.title ?? "",
-            }),
-          ],
-    style: inferStyle(sentences, sample).map((item) =>
-      createMemoryItem(
-        item,
-        firstChapter?.title ?? "",
-        lastChapter?.title ?? ""
-      )
-    ),
-    timeline: chapters
-      .slice(-6)
-      .map((chapter) =>
-        createMemoryItem(
-          `${chapter.title}：最近剧情节点。`,
-          chapter.title,
-          chapter.title
-        )
-      ),
-    unresolved: [
-      createMemoryItem(
-        "主线目标需要在续写前确认。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-      createMemoryItem(
-        "角色当前状态建议在生成后人工校对。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-      createMemoryItem(
-        "伏笔与限制条件可在右侧记忆卡中补充。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-    ],
-    goldenFinger: [
-      createMemoryItem(
-        "核心能力、系统或特殊资源待分析。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-    ],
-    worldbuilding: [
-      createMemoryItem(
-        "世界规则、组织势力、地点结构待分析。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-    ],
-    constraints: [
-      createMemoryItem(
-        "续写不得突然引入未铺垫的新设定。",
-        "",
-        lastChapter?.title ?? ""
-      ),
-    ],
-    analyzedChapterIds: [],
-  }
-}
-
+/**
+ * 构建续写草稿
+ * 如果没有生成内容，使用默认的续写模板
+ */
 export function buildContinuation(
   project: NovelProject,
   generated?: string
@@ -303,12 +219,17 @@ export function buildContinuation(
   return { title, content }
 }
 
+/** 获取当前激活的章节 */
 export function getActiveChapter(project: NovelProject) {
   return project.chapters.find(
     (chapter) => chapter.id === project.activeChapterId
   )
 }
 
+/**
+ * 合并记忆数据
+ * 用于将AI搜刮结果合并到现有记忆中，自动去重和限制数量
+ */
 export function mergeMemory(base: Memory, incoming: MemoryInput): Memory {
   const normalizedBase = normalizeMemory(base)
   const normalizedIncoming = normalizeMemory({ ...normalizedBase, ...incoming })
@@ -355,33 +276,6 @@ export function mergeMemory(base: Memory, incoming: MemoryInput): Memory {
       normalizedIncoming.analyzedChapterIds,
       10000
     ),
-  }
-}
-
-export function appendDraftAsChapter(project: NovelProject): NovelProject {
-  const content = project.draft.content.trim()
-  if (!content) {
-    return project
-  }
-
-  const index = project.chapters.length + 1
-  const chapter: Chapter = {
-    id: createChapterId(index),
-    index,
-    title: project.draft.title.trim() || getNextChapterTitle(project.chapters),
-    content,
-    wordCount: countWords(content),
-  }
-  const chapters = [...project.chapters, chapter]
-
-  return {
-    ...project,
-    chapters,
-    activeChapterId: chapter.id,
-    draft: {
-      title: getNextChapterTitle(chapters),
-      content: "",
-    },
   }
 }
 
@@ -640,69 +534,6 @@ function createStableId(value: string) {
 
 function countWords(text: string) {
   return text.replace(/\s/g, "").length
-}
-
-function getSampleText(chapters: Chapter[]) {
-  const picked = [
-    ...chapters.slice(0, 2),
-    ...chapters.slice(
-      Math.max(0, Math.floor(chapters.length / 2) - 1),
-      Math.floor(chapters.length / 2) + 1
-    ),
-    ...chapters.slice(-2),
-  ]
-
-  return picked.map((chapter) => chapter.content.slice(0, 2500)).join("\n")
-}
-
-function extractNames(text: string) {
-  const matches = text.match(/[\u4e00-\u9fa5]{2,4}/g) ?? []
-  const stopWords = new Set([
-    "他们",
-    "我们",
-    "自己",
-    "一个",
-    "没有",
-    "什么",
-    "这个",
-    "那个",
-    "时候",
-    "已经",
-    "只是",
-    "不是",
-    "因为",
-    "所以",
-    "如果",
-    "但是",
-  ])
-  const counts = new Map<string, number>()
-
-  for (const match of matches) {
-    if (stopWords.has(match) || match.length < 2) {
-      continue
-    }
-    counts.set(match, (counts.get(match) ?? 0) + 1)
-  }
-
-  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name)
-}
-
-function inferStyle(sentences: string[], sample: string) {
-  const averageLength =
-    sentences.reduce((sum, sentence) => sum + sentence.length, 0) /
-    Math.max(1, sentences.length)
-  const dialogueCount = (sample.match(/[“”"]/g) ?? []).length
-
-  return [
-    averageLength > 45
-      ? "句子偏长，叙述密度较高。"
-      : "句子偏短，推进节奏较快。",
-    dialogueCount > 20
-      ? "对白占比较高，适合用人物互动推动剧情。"
-      : "叙述占比较高，适合用心理和场景承接。",
-    "续写时保留原文称谓、视角和章节标题格式。",
-    "避免突然引入未铺垫的新设定。",
-  ]
 }
 
 export function getNextChapterTitle(chapters: Chapter[]) {

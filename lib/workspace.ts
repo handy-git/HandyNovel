@@ -11,6 +11,7 @@ import {
   type NovelProjectInput,
 } from "@/lib/novel"
 
+/** 项目摘要信息 */
 export type ProjectSummary = {
   id: string
   name: string
@@ -23,6 +24,10 @@ export type ProjectSummary = {
 const appDirName = "HandyNovel"
 const projectFileName = "项目.json"
 
+/**
+ * 列出当前工作区的所有项目
+ * 目前每个工作区只支持一个项目
+ */
 export async function listProjects(): Promise<ProjectSummary[]> {
   const state = await getWorkspaceState()
   if (state.source === "default") {
@@ -43,6 +48,11 @@ export async function listProjects(): Promise<ProjectSummary[]> {
   return [toSummary(project, workspaceRoot)]
 }
 
+/**
+ * 加载指定ID的项目
+ * @param id 项目ID
+ * @returns 项目数据或null
+ */
 export async function loadProject(id: string): Promise<NovelProject | null> {
   const workspaceRoot = await getWorkspaceRoot()
   const projectPath = getProjectPath(workspaceRoot)
@@ -56,6 +66,10 @@ export async function loadProject(id: string): Promise<NovelProject | null> {
   return project.id === id ? project : null
 }
 
+/**
+ * 保存项目到工作区
+ * 同时生成原文.txt、导出.txt和记忆文件
+ */
 export async function saveProject(
   project: NovelProjectInput
 ): Promise<NovelProject> {

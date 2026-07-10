@@ -32,16 +32,18 @@ import {
   type ProjectPayload,
 } from "@/lib/ai/shared"
 
+/** 章节分析Agent类型列表 */
 export const chapterAgentKeys = [
-  "plot",
-  "timeline",
-  "characters",
-  "setting",
-  "style",
+  "plot",       // 剧情Agent
+  "timeline",   // 时间线Agent
+  "characters", // 角色Agent
+  "setting",    // 设定Agent
+  "style",      // 风格Agent
 ] as const
 
 export type ChapterAgentKey = (typeof chapterAgentKeys)[number]
 
+/** 已保存的章节事实数据结构 */
 type SavedChapterFact = {
   batchIndex: number
   chapterIds: string[]
@@ -58,10 +60,12 @@ type SavedChapterFact = {
   updatedAt?: string
 }
 
+// 事实抽取Agent常量
 const factExtractAgentId = "factExtract"
 const factExtractAgentLabel = "事实抽取 Agent"
 const factExtractorVersion = 1
 
+// 各Agent的响应Schema定义
 const plotAgentResponseSchema = z.object({
   summary: z.string(),
   outline: z.array(memoryItemSchema),
@@ -91,6 +95,7 @@ const styleAgentResponseSchema = z.object({
   note: z.string().optional(),
 })
 
+/** 章节分析Agent结果类型 */
 type ChapterAgentResult =
   | {
       agent: "plot"
@@ -128,6 +133,7 @@ type ChapterAgentResult =
       data: z.infer<typeof styleAgentResponseSchema>
     }
 
+/** Agent场景映射 */
 const chapterAgentScenes: Record<ChapterAgentKey, SceneKey> = {
   plot: "plotAnalyze",
   timeline: "timelineAnalyze",
@@ -136,6 +142,7 @@ const chapterAgentScenes: Record<ChapterAgentKey, SceneKey> = {
   style: "styleAnalyze",
 }
 
+/** Agent配置 - 包含标签、描述、Schema和提示词生成函数 */
 const chapterAgentConfigs = {
   plot: {
     label: "剧情 Agent",
@@ -184,6 +191,14 @@ const chapterAgentConfigs = {
   },
 } as const
 
+/**
+ * 非流式章节分析
+ * 先执行事实抽取，然后并行执行5个分析Agent
+ * @param project 项目数据
+ * @param agents 指定要执行的Agent列表
+ * @param agentResults 已有的Agent结果
+ * @param providerOverrideId 指定的模型ID
+ */
 export async function callChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
@@ -219,6 +234,12 @@ export async function callChapterAnalyze(
   }
 }
 
+/**
+ * 流式章节分析
+ * 使用NDJSON格式流式返回分析进度和结果
+ * 流程：事实抽取 → 5个分析Agent并行执行
+ * 事实抽取失败会直接终止，不执行其他Agent
+ */
 export async function streamChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
@@ -409,93 +430,6 @@ export async function streamChapterAnalyze(
       "Content-Type": "application/x-ndjson; charset=utf-8",
     },
   })
-}
-
-export function mockChapterAnalyze(
-  project?: ProjectPayload
-): Extract<AiResponse, { mode: "chapterAnalyze" }> {
-  const chapters = getProjectChapters(project)
-  const chapter = chapters.at(-1)
-  const batchTitle = getChapterBatchTitle(chapters)
-  const base = project?.memory
-    ? normalizeReturnedMemory(project.memory)
-    : fallbackMemory
-  const incoming: Partial<Memory> = {
-    summary: `${project?.name ?? "当前小说"} 已吸收「${
-      batchTitle || "当前章节"
-    }」的核心信息。`,
-    outline: [
-      createReturnedMemoryItem(
-        `${chapter?.title ?? "当前章节"}：当前批次完成一次剧情推进，后续需要承接结果。`,
-        chapter?.title ?? ""
-      ),
-    ],
-    characters: [
-      {
-        id: "主角",
-        name: "主角",
-        aliases: [],
-        role: "主角",
-        summary: "当前处境仍有压力，需要在下一章做出选择。",
-        appearance: "",
-        personality: "目标明确，行动前会复盘线索。",
-        motivation: "解决当前冲突并推进主线。",
-        relationships: ["关键同伴：可承担信息补足和情绪反应。"],
-        abilities: [],
-        status: "待人工校准",
-        firstSeen: chapter?.title ?? "",
-        lastSeen: chapter?.title ?? "",
-        notes: ["本地分析结果，建议后续用 AI 重新搜刮。"],
-      },
-    ],
-    style: [
-      createReturnedMemoryItem(
-        "保留原文称谓、视角和章节标题格式。",
-        chapter?.title ?? ""
-      ),
-      createReturnedMemoryItem(
-        "对白用于推进关系，叙述用于补足心理。",
-        chapter?.title ?? ""
-      ),
-    ],
-    timeline: [
-      createReturnedMemoryItem(
-        `${chapter?.title ?? "当前章节"}：最近剧情节点。`,
-        chapter?.title ?? ""
-      ),
-    ],
-    unresolved: [
-      createReturnedMemoryItem(
-        "关键线索需要在后续章节再次触碰。",
-        chapter?.title ?? ""
-      ),
-    ],
-    goldenFinger: [
-      createReturnedMemoryItem(
-        "核心能力或特殊资源继续遵守已出现边界。",
-        chapter?.title ?? ""
-      ),
-    ],
-    worldbuilding: [
-      createReturnedMemoryItem(
-        "地点、组织与规则以原文已出现内容为准。",
-        chapter?.title ?? ""
-      ),
-    ],
-    constraints: [
-      createReturnedMemoryItem(
-        "续写不得突然引入未铺垫的新设定。",
-        chapter?.title ?? ""
-      ),
-    ],
-    analyzedChapterIds: chapters.map((item) => item.id),
-  }
-
-  return {
-    mode: "chapterAnalyze",
-    memory: mergeMemory(base, incoming),
-    note: "已使用本地批次分析",
-  }
 }
 
 async function callChapterAgent(
