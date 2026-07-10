@@ -25,5 +25,5 @@ exports.default = async function copyStandaloneNodeModules(context) {
     throw new Error(`Standalone node_modules not found: ${source}`)
   }
 
-  await fs.copy(source, target, { overwrite: true })
+  await fs.copy(source, target, { overwrite: true, dereference: true })
 }
