@@ -9,6 +9,7 @@ import {
 
 const workspaceSettingsSchema = z.object({
   prompts: sceneRecordSchema(),
+  temperatures: sceneTemperatureRecordSchema().optional(),
   recentChapterCount: z.number(),
   targetWords: z.number(),
   continueChapterCount: z.number(),
@@ -68,5 +69,11 @@ async function readJson(request: Request) {
 function sceneRecordSchema() {
   return z.object(
     Object.fromEntries(sceneKeys.map((scene) => [scene, z.string()]))
+  )
+}
+
+function sceneTemperatureRecordSchema() {
+  return z.object(
+    Object.fromEntries(sceneKeys.map((scene) => [scene, z.number().min(0).max(2)]))
   )
 }

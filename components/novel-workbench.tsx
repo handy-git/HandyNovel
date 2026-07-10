@@ -526,6 +526,21 @@ const defaultSettings: AppSettings = {
 
 const defaultWorkspaceSettings: WorkspaceSettings = {
   prompts: defaultSettings.prompts,
+  temperatures: {
+    chapterAnalyze: 0.2,
+    factExtract: 0.1,
+    plotAnalyze: 0.2,
+    timelineAnalyze: 0.2,
+    characterAnalyze: 0.2,
+    settingAnalyze: 0.2,
+    styleAnalyze: 0.3,
+    memoryCompact: 0.2,
+    continue: 0.7,
+    continuePlan: 0.35,
+    continueDraft: 0.75,
+    continueReview: 0.2,
+    continueRevise: 0.55,
+  },
   recentChapterCount: defaultSettings.recentChapterCount,
   targetWords: defaultSettings.targetWords,
   continueChapterCount: defaultSettings.continueChapterCount,
@@ -3720,10 +3735,12 @@ export function NovelWorkbench() {
       ) : mainTab === "settings" ? (
         <SettingsPanel
           settings={settings}
+          workspaceSettings={workspaceSettings}
           settingsTab={settingsTab}
           isSaving={isSavingSettings}
           onTabChange={setSettingsTab}
           onChange={updateSettings}
+          onWorkspaceSettingsChange={saveWorkspaceSettings}
           onPruneModelStats={pruneModelStats}
           onWebDAVSyncChange={updateWebDAVSyncState}
           onSave={() => void saveSettings()}
@@ -6356,7 +6373,7 @@ function AgentProgressList({
                   </button>
                   {agent.status !== "running" &&
                   openResultAgentId === agent.id ? (
-                    <span className="fixed right-4 top-4 z-[9999] w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
+                    <span className="absolute right-0 bottom-full z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-auto rounded-md border bg-popover p-3 text-left text-popover-foreground shadow-lg">
                       <AgentResultCard agent={agent} />
                     </span>
                   ) : null}
@@ -7725,19 +7742,23 @@ function InlineEdit({
 
 function SettingsPanel({
   settings,
+  workspaceSettings,
   settingsTab,
   isSaving,
   onTabChange,
   onChange,
+  onWorkspaceSettingsChange,
   onPruneModelStats,
   onWebDAVSyncChange,
   onSave,
 }: {
   settings: AppSettings
+  workspaceSettings: WorkspaceSettings
   settingsTab: SettingsTab
   isSaving: boolean
   onTabChange: (tab: SettingsTab) => void
   onChange: (settings: AppSettings) => void
+  onWorkspaceSettingsChange: (settings: WorkspaceSettings, showToast?: boolean) => void
   onPruneModelStats: (providerIds: string[]) => void
   onWebDAVSyncChange: (syncState: WebDAVSyncState) => void
   onSave: () => void
@@ -8309,6 +8330,7 @@ function SettingsPanel({
                         label={scene.label}
                         description={scene.description}
                         value={settings.sceneProviderIds[scene.key]}
+                        temperature={workspaceSettings.temperatures?.[scene.key]}
                         providers={settings.providers}
                         onChange={(value) =>
                           onChange({
@@ -8318,6 +8340,15 @@ function SettingsPanel({
                               [scene.key]: value,
                             },
                           })
+                        }
+                        onTemperatureChange={(value) =>
+                          onWorkspaceSettingsChange({
+                            ...workspaceSettings,
+                            temperatures: {
+                              ...workspaceSettings.temperatures,
+                              [scene.key]: value,
+                            },
+                          }, false)
                         }
                       />
                     ))}
@@ -8533,14 +8564,18 @@ function SceneSelect({
   label,
   description,
   value,
+  temperature,
   providers,
   onChange,
+  onTemperatureChange,
 }: {
   label: string
   description?: string
   value: string
+  temperature?: number
   providers: AiProvider[]
   onChange: (value: string) => void
+  onTemperatureChange?: (value: number) => void
 }) {
   const selectedProvider = providers.find((provider) => provider.id === value)
 
@@ -8548,29 +8583,43 @@ function SceneSelect({
     <Field>
       <FieldLabel>{label}</FieldLabel>
       {description ? <FieldDescription>{description}</FieldDescription> : null}
-      <Select
-        value={value}
-        onValueChange={(next) => {
-          if (next) {
-            onChange(next)
-          }
-        }}
-      >
-        <SelectTrigger className="w-full">
-          <span className="flex flex-1 truncate text-left">
-            {selectedProvider?.name || "选择模型"}
-          </span>
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {providers.map((provider) => (
-              <SelectItem key={provider.id} value={provider.id}>
-                {provider.name}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
+      <div className="flex gap-2">
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            if (next) {
+              onChange(next)
+            }
+          }}
+        >
+          <SelectTrigger className="flex-1">
+            <span className="flex flex-1 truncate text-left">
+              {selectedProvider?.name || "选择模型"}
+            </span>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {providers.map((provider) => (
+                <SelectItem key={provider.id} value={provider.id}>
+                  {provider.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        {onTemperatureChange ? (
+          <Input
+            type="number"
+            min={0}
+            max={2}
+            step={0.05}
+            value={temperature ?? 0.2}
+            onChange={(e) => onTemperatureChange(parseFloat(e.target.value) || 0)}
+            className="w-20"
+            title="温度 (0-2)"
+          />
+        ) : null}
+      </div>
     </Field>
   )
 }

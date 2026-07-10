@@ -147,7 +147,8 @@ export async function callContinuation(
     planRunner.model,
     project,
     prompts,
-    context
+    context,
+    settings.temperatures?.continuePlan
   )
   const draftRunner = await createContinuationRunner(
     "continueDraft",
@@ -159,7 +160,8 @@ export async function callContinuation(
     project,
     prompts,
     context,
-    plan
+    plan,
+    settings.temperatures?.continueDraft
   )
   const reviewRunner = await createContinuationRunner(
     "continueReview",
@@ -172,7 +174,8 @@ export async function callContinuation(
     prompts,
     context,
     plan,
-    draft
+    draft,
+    settings.temperatures?.continueReview
   )
   let finalDraft = draft
   if (shouldReviseDraft(review)) {
@@ -188,7 +191,8 @@ export async function callContinuation(
       context,
       plan,
       draft,
-      review
+      review,
+      settings.temperatures?.continueRevise
     )
   }
 
@@ -284,7 +288,8 @@ export async function streamContinuation(
             planRunner.model,
             project,
             prompts,
-            context
+            context,
+            settings.temperatures?.continuePlan
           )
           emitAgentDone("continuePlan", planStartedAt, plan)
         } catch (error) {
@@ -303,7 +308,7 @@ export async function streamContinuation(
         const draftBody = {
           ...defaultThinking,
           model: draftRunner.model,
-          temperature: 0.75,
+          temperature: settings.temperatures?.continueDraft ?? 0.75,
           stream: true,
           messages: [
             {
@@ -357,6 +362,7 @@ export async function streamContinuation(
             plan,
             parsed,
             providerOverrideId,
+            settings.temperatures,
             { emitAgentStart, emitAgentDone, emitAgentError }
           )
           controller.enqueue(
@@ -418,12 +424,13 @@ async function planContinuation(
   model: string,
   project: ProjectPayload | undefined,
   prompts: ContinuationPrompts,
-  context: ContinuationContext
+  context: ContinuationContext,
+  temperature?: number
 ) {
   const body = {
     ...defaultThinking,
     model,
-    temperature: 0.35,
+    temperature: temperature ?? 0.35,
     messages: [
       {
         role: "system",
@@ -456,12 +463,13 @@ async function draftContinuation(
   project: ProjectPayload | undefined,
   prompts: ContinuationPrompts,
   context: ContinuationContext,
-  plan: ChapterPlan
+  plan: ChapterPlan,
+  temperature?: number
 ) {
   const body = {
     ...defaultThinking,
     model,
-    temperature: 0.75,
+    temperature: temperature ?? 0.75,
     messages: [
       {
         role: "system",
@@ -497,12 +505,13 @@ async function reviewContinuation(
   prompts: ContinuationPrompts,
   context: ContinuationContext,
   plan: ChapterPlan,
-  draft: Draft
+  draft: Draft,
+  temperature?: number
 ) {
   const body = {
     ...defaultThinking,
     model,
-    temperature: 0.2,
+    temperature: temperature ?? 0.2,
     messages: [
       {
         role: "system",
@@ -543,12 +552,13 @@ async function reviseContinuation(
   context: ContinuationContext,
   plan: ChapterPlan,
   draft: Draft,
-  review: DraftReview
+  review: DraftReview,
+  temperature?: number
 ) {
   const body = {
     ...defaultThinking,
     model,
-    temperature: 0.55,
+    temperature: temperature ?? 0.55,
     messages: [
       {
         role: "system",
@@ -591,6 +601,7 @@ async function finalizeStreamDraft(
   plan: ChapterPlan,
   draft: Draft,
   providerOverrideId?: string,
+  temperatures?: Record<SceneKey, number>,
   emit?: {
     emitAgentStart: (agent: ContinuationAgentKey) => void
     emitAgentDone: (
@@ -616,7 +627,8 @@ async function finalizeStreamDraft(
       prompts,
       context,
       plan,
-      draft
+      draft,
+      temperatures?.continueReview
     )
     emit?.emitAgentDone("continueReview", reviewStartedAt, review)
   } catch (error) {
@@ -641,7 +653,8 @@ async function finalizeStreamDraft(
         context,
         plan,
         draft,
-        review
+        review,
+        temperatures?.continueRevise
       )
       emit?.emitAgentDone(
         "continueRevise",

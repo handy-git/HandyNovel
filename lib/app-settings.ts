@@ -54,8 +54,10 @@ export type AppSettings = {
   webdavSync: WebDAVSyncState
 }
 
+/** 工作区设置 */
 export type WorkspaceSettings = {
   prompts: Record<SceneKey, string>
+  temperatures: Record<SceneKey, number>
   recentChapterCount: number
   targetWords: number
   continueChapterCount: number
@@ -129,6 +131,23 @@ export const defaultPrompts: Record<SceneKey, string> = {
     "检查下一章草稿是否承接上下文和章节计划。不要重写正文，只指出严重断层、设定冲突、跑偏、字数不足或分段问题。",
   continueRevise:
     "根据自检意见修订下一章，只修严重问题。保留原草稿中可用的场景和表达，继续遵守章节计划和项目设定。",
+}
+
+/** 各场景默认温度值 - 根据功能特性设置 */
+export const defaultTemperatures: Record<SceneKey, number> = {
+  chapterAnalyze: 0.2,    // 搜刮通用：需要稳定性
+  factExtract: 0.1,       // 事实抽取：需要最高稳定性
+  plotAnalyze: 0.2,       // 剧情分析：需要稳定性
+  timelineAnalyze: 0.2,   // 时间线分析：需要稳定性
+  characterAnalyze: 0.2,  // 角色分析：需要稳定性
+  settingAnalyze: 0.2,    // 设定分析：需要稳定性
+  styleAnalyze: 0.3,      // 风格分析：可以稍灵活
+  memoryCompact: 0.2,     // 记忆梳理：需要稳定性
+  continue: 0.7,          // 续写通用：需要创造性
+  continuePlan: 0.35,     // 章节规划：需要一定创造性
+  continueDraft: 0.75,    // 正文续写：需要较高创造性
+  continueReview: 0.2,    // 续写自检：需要稳定性
+  continueRevise: 0.55,   // 续写修订：需要一定创造性
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -291,6 +310,7 @@ export function normalizeWorkspaceSettings(
 ): WorkspaceSettings {
   return {
     prompts: normalizePrompts(settings.prompts, fallback.prompts),
+    temperatures: normalizeTemperatures(settings.temperatures),
     recentChapterCount:
       settings.recentChapterCount && settings.recentChapterCount > 0
         ? settings.recentChapterCount
@@ -510,6 +530,21 @@ function normalizePrompts(
         defaultPrompts[scene],
     }),
     {} as Record<SceneKey, string>
+  )
+}
+
+function normalizeTemperatures(
+  temperatures: Partial<Record<SceneKey, number>> | undefined
+): Record<SceneKey, number> {
+  return sceneKeys.reduce(
+    (result, scene) => ({
+      ...result,
+      [scene]:
+        temperatures?.[scene] !== undefined
+          ? Math.max(0, Math.min(2, temperatures[scene] as number))
+          : defaultTemperatures[scene],
+    }),
+    {} as Record<SceneKey, number>
   )
 }
 

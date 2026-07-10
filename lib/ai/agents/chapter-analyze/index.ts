@@ -211,10 +211,11 @@ export async function callChapterAnalyze(
   if (requestedAgents.length === 0) {
     return buildChapterAnalyzeResponse(project, existingResults)
   }
-  const chapterFact = await getOrCreateChapterFact(
+  const { fact: chapterFact } = await getOrCreateChapterFact(
     project,
     settings.prompts,
-    providerOverrideId
+    providerOverrideId,
+    settings.temperatures?.factExtract
   )
   const results = await Promise.all(
     requestedAgents.map((agent) =>
@@ -223,7 +224,8 @@ export async function callChapterAnalyze(
         agent,
         settings.prompts,
         chapterFact,
-        providerOverrideId
+        providerOverrideId,
+        settings.temperatures?.[chapterAgentScenes[agent]]
       )
     )
   )
@@ -274,11 +276,13 @@ export async function streamChapterAnalyze(
 
           try {
             const startedAt = Date.now()
-            chapterFact = await getOrCreateChapterFact(
+            const { fact: chapterFactResult, request: factRequest } = await getOrCreateChapterFact(
               project,
               settings.prompts,
-              providerOverrideId
+              providerOverrideId,
+              settings.temperatures?.factExtract
             )
+            chapterFact = chapterFactResult
             controller.enqueue(
               encoder.encode(
                 toNdjson([
@@ -287,6 +291,7 @@ export async function streamChapterAnalyze(
                     agent: factExtractAgentId,
                     label: factExtractAgentLabel,
                     elapsedMs: Date.now() - startedAt,
+                    request: factRequest,
                     result: chapterFact,
                   },
                 ])
@@ -346,7 +351,8 @@ export async function streamChapterAnalyze(
                 agent,
                 settings.prompts,
                 chapterFact,
-                providerOverrideId
+                providerOverrideId,
+                settings.temperatures?.[chapterAgentScenes[agent]]
               )
               results.push(result)
               controller.enqueue(
@@ -437,7 +443,8 @@ async function callChapterAgent(
   agent: ChapterAgentKey,
   prompts: Record<SceneKey, string>,
   chapterFact: SavedChapterFact | null,
-  providerOverrideId?: string
+  providerOverrideId?: string,
+  temperature?: number
 ): Promise<ChapterAgentResult> {
   const config = chapterAgentConfigs[agent]
   const startedAt = Date.now()
@@ -454,7 +461,7 @@ async function callChapterAgent(
   const body = {
     ...defaultThinking,
     model: provider.model,
-    temperature: 0.2,
+    temperature: temperature ?? 0.2,
     messages: [
       {
         role: "system",
@@ -609,8 +616,9 @@ function getChapterBatchTitle(chapters: ReturnType<typeof getProjectChapters>) {
 async function getOrCreateChapterFact(
   project: ProjectPayload | undefined,
   prompts: Record<SceneKey, string>,
-  providerOverrideId?: string
-): Promise<SavedChapterFact> {
+  providerOverrideId?: string,
+  temperature?: number
+): Promise<{ fact: SavedChapterFact; request: unknown }> {
   const chapters = getProjectChapters(project)
   const sourceHash = createChapterFactHash(chapters)
   const cached = (await findChapterFactByHash(sourceHash)) as
@@ -621,7 +629,7 @@ async function getOrCreateChapterFact(
     cached?.sourceHash === sourceHash &&
     cached.extractorVersion === factExtractorVersion
   ) {
-    return cached
+    return { fact: cached, request: null }
   }
 
   // 获取可用的 provider列表
@@ -656,7 +664,7 @@ async function getOrCreateChapterFact(
       const body = {
         ...defaultThinking,
         model: provider.model,
-        temperature: 0.1,
+        temperature: temperature ?? 0.1,
         messages: [
           {
             role: "system",
@@ -698,7 +706,7 @@ async function getOrCreateChapterFact(
         createdAt: new Date().toISOString(),
       })
 
-      return saved as SavedChapterFact
+      return { fact: saved as SavedChapterFact, request: body }
     } catch (error) {
       lastError =
         error instanceof Error ? error : new Error("事实抽取失败")
