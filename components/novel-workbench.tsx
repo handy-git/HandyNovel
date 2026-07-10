@@ -6094,11 +6094,18 @@ function AgentProgressList({
         const chapterAgentId = isChapterAgentKey(agent.id)
           ? agent.id
           : undefined
+        const factExtractProviderText =
+          agent.id === "factExtract"
+            ? getProviderText(
+                sceneProviderIds.factExtract || providers[0]?.id || "",
+                providers
+              )
+            : ""
         const providerText =
           agent.providerText ||
           (chapterAgentId
             ? getAgentProviderText(chapterAgentId, sceneProviderIds, providers)
-            : "")
+            : factExtractProviderText)
         const providerStatusText = providerText
           ? `${providerText} 模型${
               running
