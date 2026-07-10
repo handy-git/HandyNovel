@@ -53,7 +53,6 @@ const continuationAgentConfigs = {
 
 type ContinuationAgentKey = keyof typeof continuationAgentConfigs
 type ContinuationPromptKey =
-  | "continue"
   | "continuePlan"
   | "continueDraft"
   | "continueReview"
@@ -114,10 +113,6 @@ function getContinuationPrompts(
   settingsPrompts: Record<SceneKey, string>
 ): ContinuationPrompts {
   return {
-    continue:
-      project?.continuePrompts?.continue ||
-      project?.continuePrompt ||
-      settingsPrompts.continue,
     continuePlan:
       project?.continuePrompts?.continuePlan || settingsPrompts.continuePlan,
     continueDraft:
@@ -679,7 +674,6 @@ function planContinuationPrompt(
   context: ContinuationContext
 ) {
   return [
-    prompts.continue,
     prompts.continuePlan,
     "任务：先规划下一章，不要写正文。计划只保留关键节拍，给正文留下发挥空间。",
     "规划必须承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
@@ -710,7 +704,6 @@ function draftContinuationPrompt(
   plan: ChapterPlan
 ) {
   return [
-    prompts.continue,
     prompts.continueDraft,
     "请根据章节计划和续写上下文写下一章正文。",
     "要求：正文必须是具体场景推进，有动作、对话、心理和信息变化；不要写成大纲、总结或说明文。",
@@ -741,7 +734,6 @@ function reviewContinuationPrompt(
   draft: Draft
 ) {
   return [
-    prompts.continue,
     prompts.continueReview,
     "任务：检查下一章草稿是否满足续写要求。不要重写正文。",
     "重点检查：是否承接上一章；是否违背角色状态；是否引入未铺垫设定；是否偏离章节计划；是否像总结而不是正文；是否明显不足目标字数；是否缺少标准网文分段。",
@@ -773,7 +765,6 @@ function reviseContinuationPrompt(
   review: DraftReview
 ) {
   return [
-    prompts.continue,
     prompts.continueRevise,
     "请根据自检意见修订下一章。保留原草稿中可用的场景和表达，只修严重问题。",
     "修订必须继续遵守章节计划、最近章节、角色状态、时间线、伏笔、金手指、世界观和约束。",
@@ -803,7 +794,6 @@ function streamContinuePrompt(
   plan: ChapterPlan
 ) {
   return [
-    prompts.continue,
     prompts.continueDraft,
     `目标字数：${project?.targetWords ?? 3000}`,
     `参考最近章节数：${project?.recentChapterCount ?? 3}`,

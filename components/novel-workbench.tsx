@@ -375,11 +375,6 @@ const sceneOptions: Array<{
   description: string
 }> = [
   {
-    key: "chapterAnalyze",
-    label: "搜刮通用",
-    description: "五路章节 Agent 共用的搜刮原则。",
-  },
-  {
     key: "factExtract",
     label: "事实抽取 Agent",
     description: "把当前批次原文整理成结构化事实包。",
@@ -415,11 +410,6 @@ const sceneOptions: Array<{
     description: "处理手动或自动记忆梳理。",
   },
   {
-    key: "continue",
-    label: "续写",
-    description: "四个续写 Agent 共用的续写原则。",
-  },
-  {
     key: "continuePlan",
     label: "章节规划 Agent",
     description: "处理下一章关键节拍规划。",
@@ -443,12 +433,10 @@ const sceneOptions: Array<{
 
 const promptOptions = sceneOptions.map(({ key, label, description }) => ({
   key,
-  label: key === "chapterAnalyze" ? "搜刮通用提示词" : `${label}提示词`,
+  label: `${label}提示词`,
   description,
 }))
-const modelSceneOptions = sceneOptions.filter(
-  (scene) => scene.key !== "chapterAnalyze" && scene.key !== "continue"
-)
+const modelSceneOptions = sceneOptions
 
 const defaultSettings: AppSettings = {
   providers: [
@@ -462,7 +450,6 @@ const defaultSettings: AppSettings = {
     },
   ],
   sceneProviderIds: {
-    chapterAnalyze: "默认模型",
     factExtract: "默认模型",
     plotAnalyze: "默认模型",
     timelineAnalyze: "默认模型",
@@ -470,15 +457,12 @@ const defaultSettings: AppSettings = {
     settingAnalyze: "默认模型",
     styleAnalyze: "默认模型",
     memoryCompact: "默认模型",
-    continue: "默认模型",
     continuePlan: "默认模型",
     continueDraft: "默认模型",
     continueReview: "默认模型",
     continueRevise: "默认模型",
   },
   prompts: {
-    chapterAnalyze:
-      "按批次分析当前章节内容，只保留能长期影响续写的核心信息。基于当前记忆结构提取合并增量，不臆造未出现事实。输出 JSON，不要解释。",
     factExtract:
       "你是小说批次事实抽取 Agent。你的任务是把当前批次章节整理成结构化事实包 ChapterFact，供后续剧情、时间线、角色、设定、风格 Agent 分析使用。只基于原文内容抽取事实，不要脑补、不要续写、不要评价文本质量、不要替后续 Agent 做长期价值判断。宁可保留较多事实，也不要提前删掉可能影响后续续写的信息。如果信息不确定，请在 warnings 中说明，不要强行确认。输出 JSON，不要解释。",
     plotAnalyze:
@@ -493,8 +477,6 @@ const defaultSettings: AppSettings = {
       "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
     memoryCompact:
       "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
-    continue:
-      "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。正文使用标准网文小说分段格式。",
     continuePlan:
       "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
     continueDraft:
@@ -527,7 +509,6 @@ const defaultSettings: AppSettings = {
 const defaultWorkspaceSettings: WorkspaceSettings = {
   prompts: defaultSettings.prompts,
   temperatures: {
-    chapterAnalyze: 0.2,
     factExtract: 0.1,
     plotAnalyze: 0.2,
     timelineAnalyze: 0.2,
@@ -535,7 +516,6 @@ const defaultWorkspaceSettings: WorkspaceSettings = {
     settingAnalyze: 0.2,
     styleAnalyze: 0.3,
     memoryCompact: 0.2,
-    continue: 0.7,
     continuePlan: 0.35,
     continueDraft: 0.75,
     continueReview: 0.2,
@@ -667,7 +647,6 @@ export function NovelWorkbench() {
   const effectiveRecentChapterCount = workspaceSettings.recentChapterCount
   const effectiveContinueChapterCount = workspaceSettings.continueChapterCount
   const effectiveAutoAnalyzeRecentChapters = settings.autoAnalyzeRecentChapters
-  const effectiveContinuePrompt = workspaceSettings.prompts.continue
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -2888,9 +2867,7 @@ export function NovelWorkbench() {
           name: current.name,
           targetWords: effectiveTargetWords,
           recentChapterCount: effectiveRecentChapterCount,
-          continuePrompt: effectiveContinuePrompt,
           continuePrompts: {
-            continue: workspaceSettings.prompts.continue,
             continuePlan: workspaceSettings.prompts.continuePlan,
             continueDraft: workspaceSettings.prompts.continueDraft,
             continueReview: workspaceSettings.prompts.continueReview,

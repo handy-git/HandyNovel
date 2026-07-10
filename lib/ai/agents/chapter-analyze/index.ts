@@ -790,7 +790,6 @@ function plotAgentPrompt(
   const memory = project?.memory ?? fallbackMemory
 
   return [
-    prompts.chapterAnalyze,
     prompts.plotAnalyze,
     "任务：把当前批次章节作为一个整体，分析剧情推进和大纲变化，输出本批次合并后的增量，不要重写完整项目记忆。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
@@ -822,7 +821,6 @@ function timelineAgentPrompt(
   const memory = project?.memory ?? fallbackMemory
 
   return [
-    prompts.chapterAnalyze,
     prompts.timelineAnalyze,
     "任务：把当前批次章节作为一个整体，分析时间线节点、事件顺序、阶段变化和因果承接，输出本批次合并后的增量。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
@@ -852,7 +850,6 @@ function characterAgentPrompt(
   const memory = project?.memory ?? fallbackMemory
 
   return [
-    prompts.chapterAnalyze,
     prompts.characterAnalyze,
     "任务：把当前批次章节作为一个整体，分析角色信息，输出本批次出现或状态变化的角色合并增量。",
     "优先复用已有角色 id/name/aliases；不确定同一人时在 notes 中说明，不要硬合并。",
@@ -906,7 +903,6 @@ function settingAgentPrompt(
   const memory = project?.memory ?? fallbackMemory
 
   return [
-    prompts.chapterAnalyze,
     prompts.settingAnalyze,
     "任务：把当前批次章节作为一个整体，分析伏笔、金手指、世界观和续写约束，输出本批次合并后的增量。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
@@ -942,7 +938,6 @@ function styleAgentPrompt(
   const memory = project?.memory ?? fallbackMemory
 
   return [
-    prompts.chapterAnalyze,
     prompts.styleAnalyze,
     "任务：把当前批次章节作为一个整体，分析文本风格，输出本批次合并后的风格增量。",
     "文本风格只能描述当前项目文本特征，不要提任何现实作者。",

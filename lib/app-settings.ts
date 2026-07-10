@@ -12,7 +12,6 @@ export type AiProvider = {
 }
 
 export type SceneKey =
-  | "chapterAnalyze"
   | "factExtract"
   | "plotAnalyze"
   | "timelineAnalyze"
@@ -20,7 +19,6 @@ export type SceneKey =
   | "settingAnalyze"
   | "styleAnalyze"
   | "memoryCompact"
-  | "continue"
   | "continuePlan"
   | "continueDraft"
   | "continueReview"
@@ -89,7 +87,6 @@ export type UploadSettings = {
 const settingsFileName = "settings.json"
 
 export const sceneKeys: SceneKey[] = [
-  "chapterAnalyze",
   "factExtract",
   "plotAnalyze",
   "timelineAnalyze",
@@ -97,7 +94,6 @@ export const sceneKeys: SceneKey[] = [
   "settingAnalyze",
   "styleAnalyze",
   "memoryCompact",
-  "continue",
   "continuePlan",
   "continueDraft",
   "continueReview",
@@ -105,8 +101,6 @@ export const sceneKeys: SceneKey[] = [
 ]
 
 export const defaultPrompts: Record<SceneKey, string> = {
-  chapterAnalyze:
-    "按批次分析当前章节内容，只保留能长期影响续写的核心信息。基于当前记忆结构提取合并增量，不臆造未出现事实。输出 JSON，不要解释。",
   factExtract:
     "你是小说批次事实抽取 Agent。你的任务是把当前批次章节整理成结构化事实包 ChapterFact，供后续剧情、时间线、角色、设定、风格 Agent 分析使用。只基于原文内容抽取事实，不要脑补、不要续写、不要评价文本质量、不要替后续 Agent 做长期价值判断。宁可保留较多事实，也不要提前删掉可能影响后续续写的信息。如果信息不确定，请在 warnings 中说明，不要强行确认。输出 JSON，不要解释。",
   plotAnalyze:
@@ -121,8 +115,6 @@ export const defaultPrompts: Record<SceneKey, string> = {
     "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
   memoryCompact:
     "梳理当前项目记忆，去重、合并近义条目、压缩过长内容。金手指最多 5 条，世界观/约束/风格最多 10 条。不要新增章节事实，角色 id 尽量保持稳定。",
-  continue:
-    "根据项目沉淀设定和最近章节续写下一章。保持当前项目风格，承接伏笔与角色状态，不突然引入未铺垫设定。输出章节标题和正文，正文使用标准网文小说分段格式。",
   continuePlan:
     "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
   continueDraft:
@@ -135,7 +127,6 @@ export const defaultPrompts: Record<SceneKey, string> = {
 
 /** 各场景默认温度值 - 根据功能特性设置 */
 export const defaultTemperatures: Record<SceneKey, number> = {
-  chapterAnalyze: 0.2,    // 搜刮通用：需要稳定性
   factExtract: 0.1,       // 事实抽取：需要最高稳定性
   plotAnalyze: 0.2,       // 剧情分析：需要稳定性
   timelineAnalyze: 0.2,   // 时间线分析：需要稳定性
@@ -143,7 +134,6 @@ export const defaultTemperatures: Record<SceneKey, number> = {
   settingAnalyze: 0.2,    // 设定分析：需要稳定性
   styleAnalyze: 0.3,      // 风格分析：可以稍灵活
   memoryCompact: 0.2,     // 记忆梳理：需要稳定性
-  continue: 0.7,          // 续写通用：需要创造性
   continuePlan: 0.35,     // 章节规划：需要一定创造性
   continueDraft: 0.75,    // 正文续写：需要较高创造性
   continueReview: 0.2,    // 续写自检：需要稳定性
@@ -268,7 +258,6 @@ function defaultSettings(): AppSettings {
       },
     ],
     sceneProviderIds: {
-      chapterAnalyze: "默认模型",
       factExtract: "默认模型",
       plotAnalyze: "默认模型",
       timelineAnalyze: "默认模型",
@@ -276,7 +265,6 @@ function defaultSettings(): AppSettings {
       settingAnalyze: "默认模型",
       styleAnalyze: "默认模型",
       memoryCompact: "默认模型",
-      continue: "默认模型",
       continuePlan: "默认模型",
       continueDraft: "默认模型",
       continueReview: "默认模型",
