@@ -7619,19 +7619,21 @@ function MemoryList({
           ))}
         </div>
       </ScrollArea>
-      <div className="min-h-0 p-3">
-        <MemoryItemDetail
-          item={selectedItem}
-          onChange={(patch) => onPatch(selectedIndex, patch)}
-          onTextChange={(value) => onChange(selectedIndex, value)}
-          onRemove={() => {
-            onRemove(selectedIndex)
-            setSelectedIndex((current) =>
-              Math.max(0, Math.min(current, items.length - 2))
-            )
-          }}
-        />
-      </div>
+      <ScrollArea className="min-h-0">
+        <div className="p-3">
+          <MemoryItemDetail
+            item={selectedItem}
+            onChange={(patch) => onPatch(selectedIndex, patch)}
+            onTextChange={(value) => onChange(selectedIndex, value)}
+            onRemove={() => {
+              onRemove(selectedIndex)
+              setSelectedIndex((current) =>
+                Math.max(0, Math.min(current, items.length - 2))
+              )
+            }}
+          />
+        </div>
+      </ScrollArea>
     </div>
   )
 }
