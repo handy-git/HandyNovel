@@ -17,7 +17,7 @@
     "desktop:pack:win": "pnpm run desktop:prepare && electron-builder --win --dir --x64 --arm64",
     "desktop:dist": "pnpm run desktop:prepare && electron-builder",
     "desktop:dist:mac": "node scripts/clean-mac-output.cjs && pnpm run desktop:prepare && node node_modules/electron/install.js && electron-builder --mac --dir --arm64 --config.electronDist=node_modules/electron/dist",
-    "desktop:dist:win": "pnpm run desktop:prepare && electron-builder --win nsis --x64",
+    "desktop:dist:win": "pnpm run desktop:prepare && node node_modules/electron/install.js && electron-builder --win nsis --x64",
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit"

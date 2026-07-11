@@ -2,6 +2,10 @@
 
 Set-Location -LiteralPath $PSScriptRoot
 
+if (-not $env:ELECTRON_MIRROR) {
+  $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+}
+
 if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
   Write-Host "未找到 pnpm，请先安装 pnpm。"
   Read-Host "按 Enter 键退出"
