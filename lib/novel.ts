@@ -28,7 +28,6 @@ export type CharacterProfile = {
   aliases: string[]
   role: CharacterRole
   disabled?: boolean
-  importance: number
   appearanceCount: number
   summary: string
   appearance: string
@@ -432,13 +431,12 @@ function normalizeMemory(memory: MemoryInput): Memory {
 }
 
 function createCharacterProfile(
-  character: Partial<CharacterProfile> & { name: string }
+  character: Partial<CharacterProfile> & { name: string; importance?: number }
 ): CharacterProfile {
   const name = character.name.trim() || "未命名"
   const role = characterRoles.includes(character.role as CharacterRole)
     ? (character.role as CharacterRole)
     : "龙套"
-  const importance = Math.max(1, character.importance ?? 1)
 
   return {
     id: character.id || createStableId(name),
@@ -446,7 +444,6 @@ function createCharacterProfile(
     aliases: character.aliases ?? [],
     role,
     disabled: character.disabled ?? false,
-    importance,
     appearanceCount: Math.max(
       1,
       character.appearanceCount ?? character.importance ?? 1
@@ -505,9 +502,6 @@ function mergeCharacters(
           ...next,
           id: current.id,
           disabled: current.disabled ?? false,
-          importance: countAppearances
-            ? current.importance + appearanceIncrement
-            : current.importance,
           appearanceCount: countAppearances
             ? current.appearanceCount + appearanceIncrement
             : current.appearanceCount,
@@ -525,7 +519,6 @@ function mergeCharacters(
         }
       : {
           ...next,
-          importance: countAppearances ? appearanceIncrement : next.importance,
           appearanceCount: countAppearances
             ? appearanceIncrement
             : next.appearanceCount,
@@ -544,7 +537,9 @@ function mergeCharacters(
     }
   }
 
-  return [...map.values()].sort((a, b) => b.importance - a.importance)
+  return [...map.values()].sort(
+    (a, b) => b.appearanceCount - a.appearanceCount
+  )
 }
 
 function mergeList(base: string[], incoming: string[]) {

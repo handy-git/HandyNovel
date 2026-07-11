@@ -548,6 +548,7 @@ export type FileEntry = {
   name: string
   path: string
   isDirectory: boolean
+  size?: number
 }
 
 export async function listLogFiles(): Promise<FileEntry[]> {
@@ -565,17 +566,22 @@ export async function listLogFiles(): Promise<FileEntry[]> {
     if (entry.isDirectory()) {
       const subDir = path.join(logDir, entry.name)
       const subEntries = await fs.readdir(subDir, { withFileTypes: true })
-      const files: FileEntry[] = []
-
-      for (const subEntry of subEntries) {
-        if (subEntry.isFile() && subEntry.name.endsWith(".json")) {
-          files.push({
-            name: subEntry.name,
-            path: path.posix.join(entry.name, subEntry.name),
-            isDirectory: false,
+      const files = await Promise.all(
+        subEntries
+          .filter(
+            (subEntry) =>
+              subEntry.isFile() && subEntry.name.endsWith(".json")
+          )
+          .map(async (subEntry) => {
+            const stats = await fs.stat(path.join(subDir, subEntry.name))
+            return {
+              name: subEntry.name,
+              path: path.posix.join(entry.name, subEntry.name),
+              isDirectory: false,
+              size: stats.size,
+            } satisfies FileEntry
           })
-        }
-      }
+      )
 
       if (files.length > 0) {
         result.push({
@@ -600,14 +606,99 @@ export async function listFactFiles(): Promise<FileEntry[]> {
   }
 
   const entries = await fs.readdir(factDir, { withFileTypes: true })
-  return entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-    .map((entry) => ({
-      name: entry.name,
-      path: entry.name,
-      isDirectory: false,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name))
+  const files = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .map(async (entry) => {
+        const stats = await fs.stat(path.join(factDir, entry.name))
+        return {
+          name: entry.name,
+          path: entry.name,
+          isDirectory: false,
+          size: stats.size,
+        } satisfies FileEntry
+      })
+  )
+
+  return files.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function readMergedChapterFacts() {
+  type StoredFact = {
+    chapterIds?: string[]
+    chapterRange?: {
+      startIndex?: number
+      endIndex?: number
+      startTitle?: string
+      endTitle?: string
+    }
+    sourceHash?: string
+    extractorVersion?: number
+    fact?: Record<string, unknown>
+  }
+
+  const root = await getWorkspaceRoot()
+  const factDir = path.join(root, "事实")
+  if (!(await fs.pathExists(factDir))) {
+    throw new Error("没有可分析的事实文件")
+  }
+
+  const fileNames = (await fs.readdir(factDir))
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+  if (fileNames.length === 0) {
+    throw new Error("没有可分析的事实文件")
+  }
+  const facts = (
+    await Promise.all(
+      fileNames.map(async (fileName) => {
+        try {
+          return (await fs.readJson(
+            path.join(factDir, fileName)
+          )) as StoredFact
+        } catch {
+          return null
+        }
+      })
+    )
+  )
+    .filter(
+      (item): item is StoredFact =>
+        Boolean(item?.chapterIds?.length && item.chapterRange && item.fact)
+    )
+    .sort(
+      (a, b) =>
+        (a.chapterRange?.startIndex ?? 0) -
+        (b.chapterRange?.startIndex ?? 0)
+    )
+  if (facts.length !== fileNames.length) {
+    throw new Error("部分事实文件损坏或结构不完整")
+  }
+
+  const first = facts[0]
+  const last = facts.at(-1)!
+  return {
+    chapterIds: Array.from(
+      new Set(facts.flatMap((item) => item.chapterIds ?? []))
+    ),
+    chapterRange: {
+      startIndex: first.chapterRange?.startIndex ?? 0,
+      endIndex: last.chapterRange?.endIndex ?? 0,
+      startTitle: first.chapterRange?.startTitle ?? "",
+      endTitle: last.chapterRange?.endTitle ?? "",
+    },
+    sourceHash: `merged-${facts.length}-${first.sourceHash ?? "start"}-${last.sourceHash ?? "end"}`,
+    extractorVersion: Math.max(
+      ...facts.map((item) => item.extractorVersion ?? 1)
+    ),
+    fact: {
+      batches: facts.map((item) => ({
+        chapterIds: item.chapterIds,
+        chapterRange: item.chapterRange,
+        fact: item.fact,
+      })),
+    },
+  }
 }
 
 export async function readJsonFile(filePath: string): Promise<unknown> {

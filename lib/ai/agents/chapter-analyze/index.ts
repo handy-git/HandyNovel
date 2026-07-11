@@ -26,9 +26,9 @@ import {
   normalizeReturnedCharacters,
   normalizeReturnedMemory,
   parseAiJson,
+  type SavedChapterFact,
   toNdjson,
   type AiResponse,
-  type ChapterFact,
   type ProjectPayload,
 } from "@/lib/ai/shared"
 
@@ -42,23 +42,6 @@ export const chapterAgentKeys = [
 ] as const
 
 export type ChapterAgentKey = (typeof chapterAgentKeys)[number]
-
-/** 已保存的章节事实数据结构 */
-type SavedChapterFact = {
-  batchIndex: number
-  chapterIds: string[]
-  chapterRange: {
-    startIndex: number
-    endIndex: number
-    startTitle: string
-    endTitle: string
-  }
-  sourceHash: string
-  extractorVersion: number
-  fact: ChapterFact
-  createdAt: string
-  updatedAt?: string
-}
 
 // 事实抽取Agent常量
 const factExtractAgentId = "factExtract"
@@ -203,20 +186,30 @@ export async function callChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
   agentResults?: Record<string, unknown>,
-  providerOverrideId?: string
+  providerOverrideId?: string,
+  savedChapterFact?: SavedChapterFact,
+  countCharacterAppearances = !savedChapterFact
 ) {
   const settings = await getWorkspaceSettings()
   const existingResults = parseChapterAgentResults(agentResults)
   const requestedAgents = getRequestedAgents(agents)
   if (requestedAgents.length === 0) {
-    return buildChapterAnalyzeResponse(project, existingResults)
+    return buildChapterAnalyzeResponse(
+      project,
+      existingResults,
+      countCharacterAppearances
+    )
   }
-  const { fact: chapterFact } = await getOrCreateChapterFact(
-    project,
-    settings.prompts,
-    providerOverrideId,
-    settings.temperatures?.factExtract
-  )
+  const chapterFact = savedChapterFact
+    ? savedChapterFact
+    : (
+        await getOrCreateChapterFact(
+          project,
+          settings.prompts,
+          providerOverrideId,
+          settings.temperatures?.factExtract
+        )
+      ).fact
   const results = await Promise.all(
     requestedAgents.map((agent) =>
       callChapterAgent(
@@ -231,7 +224,11 @@ export async function callChapterAnalyze(
   )
 
   return {
-    ...buildChapterAnalyzeResponse(project, [...existingResults, ...results]),
+    ...buildChapterAnalyzeResponse(
+      project,
+      [...existingResults, ...results],
+      countCharacterAppearances
+    ),
     chapterFact,
   }
 }
@@ -246,7 +243,9 @@ export async function streamChapterAnalyze(
   project: ProjectPayload | undefined,
   agents?: ChapterAgentKey[],
   agentResults?: Record<string, unknown>,
-  providerOverrideId?: string
+  providerOverrideId?: string,
+  savedChapterFact?: SavedChapterFact,
+  countCharacterAppearances = !savedChapterFact
 ) {
   const settings = await getWorkspaceSettings()
   const encoder = new TextEncoder()
@@ -258,9 +257,9 @@ export async function streamChapterAnalyze(
 
       try {
         const requestedAgents = getRequestedAgents(agents)
-        let chapterFact: SavedChapterFact | null = null
+        let chapterFact: SavedChapterFact | null = savedChapterFact ?? null
 
-        if (requestedAgents.length > 0) {
+        if (requestedAgents.length > 0 && !chapterFact) {
           controller.enqueue(
             encoder.encode(
               toNdjson([
@@ -396,7 +395,11 @@ export async function streamChapterAnalyze(
         }
 
         const data = {
-          ...buildChapterAnalyzeResponse(project, results),
+          ...buildChapterAnalyzeResponse(
+            project,
+            results,
+            countCharacterAppearances
+          ),
           chapterFact,
         }
         const chapters = getProjectChapters(project)
@@ -532,7 +535,8 @@ function parseChapterAgentResults(agentResults?: Record<string, unknown>) {
 
 function buildChapterAnalyzeResponse(
   project: ProjectPayload | undefined,
-  results: ChapterAgentResult[]
+  results: ChapterAgentResult[],
+  countCharacterAppearances = true
 ) {
   const chapters = getProjectChapters(project)
   const base = project?.memory
@@ -574,7 +578,7 @@ function buildChapterAnalyzeResponse(
       constraints: setting?.data.constraints ?? [],
       analyzedChapterIds: chapters.map((chapter) => chapter.id),
     },
-    { countCharacterAppearances: true }
+    { countCharacterAppearances }
   )
 
   return {

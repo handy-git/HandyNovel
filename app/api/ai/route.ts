@@ -15,6 +15,7 @@ import { callMemoryCompact } from "@/lib/ai/agents/memory-compact"
 import {
   mockContinue,
   projectPayloadSchema,
+  savedChapterFactSchema,
   type AiResponse,
 } from "@/lib/ai/shared"
 import { appendAnalyzeLog } from "@/lib/workspace"
@@ -25,6 +26,8 @@ const requestSchema = z.object({
   stream: z.boolean().optional(),
   agents: z.array(z.enum(chapterAgentKeys)).optional(),
   agentResults: z.record(z.string(), z.unknown()).optional(),
+  chapterFact: savedChapterFactSchema.optional(),
+  countCharacterAppearances: z.boolean().optional(),
   providerOverrideId: z.string().optional(),
   chapter: z.object({
     id: z.string(),
@@ -69,7 +72,9 @@ export async function POST(request: Request) {
       project,
       parsed.data.agents,
       parsed.data.agentResults,
-      parsed.data.providerOverrideId
+      parsed.data.providerOverrideId,
+      parsed.data.chapterFact,
+      parsed.data.countCharacterAppearances
     )
   }
 
@@ -81,7 +86,9 @@ export async function POST(request: Request) {
         project,
         parsed.data.agents,
         parsed.data.agentResults,
-        parsed.data.providerOverrideId
+        parsed.data.providerOverrideId,
+        parsed.data.chapterFact,
+        parsed.data.countCharacterAppearances
       )
     } else if (mode === "memoryCompact") {
       data = await callMemoryCompact(project, parsed.data.providerOverrideId)

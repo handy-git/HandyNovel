@@ -62,6 +62,7 @@ import {
   buildContinuation,
   buildExportText,
   characterRoles,
+  createEmptyMemory,
   mergeMemory,
   updateChapterContent,
   type CharacterProfile,
@@ -146,6 +147,20 @@ type AiResponse = {
   note?: string
   agents?: Array<{ id: string; label: string; elapsedMs: number }>
   agentResults?: ChapterAgentResults
+  chapterFact?: SavedFactData
+}
+
+type SavedFactData = {
+  chapterIds: string[]
+  chapterRange: {
+    startIndex: number
+    endIndex: number
+    startTitle: string
+    endTitle: string
+  }
+  sourceHash: string
+  extractorVersion: number
+  fact: unknown
 }
 
 type AiErrorResponse = {
@@ -564,11 +579,14 @@ export function NovelWorkbench() {
     Partial<Record<RetryableAgentKey, () => void>>
   >({})
   const chapterAgentResultsRef = useRef<ChapterAgentResults>({})
+  const chapterFactRef = useRef<SavedFactData | undefined>(undefined)
+  const countCharacterAppearancesRef = useRef(true)
   const analysisAgentsRef = useRef<AnalysisAgentStatus[]>([])
   const agentProviderAttemptsRef = useRef<
     Partial<Record<ChapterAgentKey, string[]>>
   >({})
   const [isWriting, setIsWriting] = useState(false)
+  const [isLoadingFactsAnalysis, setIsLoadingFactsAnalysis] = useState(false)
   const [isFormatting, setIsFormatting] = useState(false)
   const [formatOriginalContents, setFormatOriginalContents] = useState<Record<string, string>>({})
   const [diffViewChapterId, setDiffViewChapterId] = useState<string | null>(null)
@@ -1118,8 +1136,16 @@ export function NovelWorkbench() {
     }
   }
 
-  async function analyzeChapters(chapterIds?: string[]) {
+  async function analyzeChapters(
+    chapterIds?: string[],
+    chapterFact?: SavedFactData,
+    replaceMemory = false
+  ) {
     if (!project || isAnalyzing) {
+      return
+    }
+    if (replaceMemory && !isMemoryEmpty(project.memory)) {
+      toast.error("当前已有记忆，不能使用事实分析")
       return
     }
 
@@ -1153,6 +1179,8 @@ export function NovelWorkbench() {
     setAnalysisProgress({ done: 0, total: pending.length })
     setAnalysisError(null)
     analysisAgentsRef.current = []
+    chapterFactRef.current = chapterFact
+    countCharacterAppearancesRef.current = replaceMemory || !chapterFact
     agentRetryNowRef.current = {}
     agentProviderAttemptsRef.current = {}
     setAnalysisActivity({
@@ -1170,11 +1198,15 @@ export function NovelWorkbench() {
       lastHighlights: [],
       logName: "",
     })
-    let current = project
+    let current = replaceMemory
+      ? { ...project, memory: createEmptyMemory() }
+      : project
     let hasSkippedChapter = false
     let successfulAnalyzeRunsSinceCompact = 0
     let completedChapters = 0
-    const batches = createChapterBatches(pending, autoBatchCount)
+    const batches = chapterFact
+      ? [pending]
+      : createChapterBatches(pending, autoBatchCount)
 
     try {
       for (const batch of batches) {
@@ -1191,7 +1223,10 @@ export function NovelWorkbench() {
         if (nextProject) {
           current = nextProject
           successfulAnalyzeRunsSinceCompact += 1
-          if (successfulAnalyzeRunsSinceCompact >= compactInterval) {
+          if (
+            !replaceMemory &&
+            successfulAnalyzeRunsSinceCompact >= compactInterval
+          ) {
             current = await compactMemoryAndSave(current, "auto")
             successfulAnalyzeRunsSinceCompact -= compactInterval
           }
@@ -1433,6 +1468,7 @@ export function NovelWorkbench() {
   ) {
     const batchLabel = getChapterBatchLabel(chapters)
     const chapterIds = chapters.map((chapter) => chapter.id)
+    const savedFact = getFactForChapters(chapterFactRef.current, chapters)
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
@@ -1440,8 +1476,10 @@ export function NovelWorkbench() {
         id: current.id,
         name: current.name,
         memory: current.memory,
-        chapters,
+        chapters: getFactRequestChapters(chapters, savedFact),
       },
+      chapterFact: savedFact,
+      countCharacterAppearances: countCharacterAppearancesRef.current,
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
@@ -1784,6 +1822,7 @@ export function NovelWorkbench() {
     providerId: string
   ) {
     const chapterIds = chapters.map((chapter) => chapter.id)
+    const savedFact = getFactForChapters(chapterFactRef.current, chapters)
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
@@ -1794,8 +1833,10 @@ export function NovelWorkbench() {
         id: current.id,
         name: current.name,
         memory: current.memory,
-        chapters,
+        chapters: getFactRequestChapters(chapters, savedFact),
       },
+      chapterFact: savedFact,
+      countCharacterAppearances: countCharacterAppearancesRef.current,
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
@@ -1945,6 +1986,8 @@ export function NovelWorkbench() {
         mode: "chapterAnalyze",
         agents: [],
         agentResults: chapterAgentResultsRef.current,
+        chapterFact: getFactForChapters(chapterFactRef.current, chapters),
+        countCharacterAppearances: countCharacterAppearancesRef.current,
         project: {
           id: current.id,
           name: current.name,
@@ -2038,6 +2081,9 @@ export function NovelWorkbench() {
           }))
         }
         if (event.type === "agentDone") {
+          if (event.agent === "factExtract" && isSavedFactData(event.result)) {
+            chapterFactRef.current = event.result
+          }
           if (event.agent && isChapterAgentKey(event.agent)) {
             chapterAgentResultsRef.current = {
               ...chapterAgentResultsRef.current,
@@ -2251,6 +2297,9 @@ export function NovelWorkbench() {
           )
         }
         if (event.type === "done") {
+          if (isSavedFactData(event.chapterFact)) {
+            chapterFactRef.current = event.chapterFact
+          }
           finalData = {
             ...(event as AiResponse),
             agentResults: chapterAgentResultsRef.current,
@@ -2275,6 +2324,48 @@ export function NovelWorkbench() {
 
     const saved = await compactMemoryAndSave(project, "manual")
     setProject(saved)
+  }
+
+  async function analyzeAllFacts() {
+    if (!project || !isMemoryEmpty(project.memory)) {
+      toast.error("仅无记忆项目可以使用事实分析")
+      return
+    }
+    if (isAnalyzing || isWriting || isCompacting || isFormatting) {
+      toast.error("请等待当前 AI 任务完成")
+      return
+    }
+
+    setIsLoadingFactsAnalysis(true)
+    try {
+      const response = await fetch("/api/facts?merged=1")
+      const data = (await response.json()) as {
+        data?: unknown
+        error?: string
+      }
+      if (!response.ok || !isSavedFactData(data.data)) {
+        throw new Error(data.error || "全部事实合并失败")
+      }
+
+      const factIds = new Set(data.data.chapterIds)
+      const chapterIds = project.chapters
+        .slice(0, project.sourceChapterCount)
+        .filter((chapter) => factIds.has(chapter.id))
+        .map((chapter) => chapter.id)
+      if (chapterIds.length !== factIds.size) {
+        throw new Error("部分事实对应的章节已不存在")
+      }
+
+      await analyzeChapters(
+        chapterIds,
+        { ...data.data, chapterIds },
+        true
+      )
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "事实分析失败")
+    } finally {
+      setIsLoadingFactsAnalysis(false)
+    }
   }
 
   async function retryAgent(agentId: string, providerOverrideId?: string) {
@@ -2333,6 +2424,10 @@ export function NovelWorkbench() {
       return
     }
 
+    const savedFact = getFactForChapters(
+      chapterFactRef.current,
+      retryChapters
+    )
     const requestPayload = {
       mode: "chapterAnalyze",
       stream: true,
@@ -2343,8 +2438,10 @@ export function NovelWorkbench() {
         id: project.id,
         name: project.name,
         memory: project.memory,
-        chapters: retryChapters,
+        chapters: getFactRequestChapters(retryChapters, savedFact),
       },
+      chapterFact: savedFact,
+      countCharacterAppearances: countCharacterAppearancesRef.current,
     }
     const startedAt = Date.now()
     const inputTokens = estimateTokens(requestPayload)
@@ -4102,7 +4199,9 @@ export function NovelWorkbench() {
                   hasAnalyzedChapters || effectiveAutoAnalyzeRecentChapters
                 }
                 selectedChapterCount={selectedChapterIds.length}
+                isLoadingFactsAnalysis={isLoadingFactsAnalysis}
                 onAnalyze={() => void analyzeChapters()}
+                onAnalyzeFacts={() => void analyzeAllFacts()}
                 onPauseAnalyze={pauseAnalyze}
                 onContinue={() => void continueDraft()}
                 onCompactMemory={() => void compactMemoryManually()}
@@ -4648,10 +4747,66 @@ function parseAnalyzeEvent(line: string) {
       memory?: Memory
       note?: string
       agents?: Array<{ id: string; label: string; elapsedMs: number }>
+      chapterFact?: unknown
     }
   } catch {
     throw new Error(`AI 搜刮流式返回非 JSON：${line.slice(0, 120)}`)
   }
+}
+
+function isSavedFactData(value: unknown): value is SavedFactData {
+  if (!value || typeof value !== "object") {
+    return false
+  }
+
+  const fact = value as Partial<SavedFactData>
+  return (
+    Array.isArray(fact.chapterIds) &&
+    fact.chapterIds.length > 0 &&
+    fact.chapterIds.every((id) => typeof id === "string") &&
+    typeof fact.sourceHash === "string" &&
+    typeof fact.extractorVersion === "number" &&
+    Boolean(fact.fact && typeof fact.fact === "object")
+  )
+}
+
+function getFactForChapters(
+  fact: SavedFactData | undefined,
+  chapters: NovelProject["chapters"]
+) {
+  if (
+    !fact ||
+    fact.chapterIds.length !== chapters.length ||
+    fact.chapterIds.some((id, index) => id !== chapters[index]?.id)
+  ) {
+    return undefined
+  }
+
+  return fact
+}
+
+function getFactRequestChapters(
+  chapters: NovelProject["chapters"],
+  fact?: SavedFactData
+) {
+  return fact
+    ? chapters.map((chapter) => ({ ...chapter, content: "" }))
+    : chapters
+}
+
+function isMemoryEmpty(memory: Memory) {
+  return (
+    !memory.summary.trim() &&
+    memory.outline.length === 0 &&
+    memory.characters.length === 0 &&
+    memory.style.length === 0 &&
+    memory.timeline.length === 0 &&
+    memory.unresolved.length === 0 &&
+    memory.goldenFinger.length === 0 &&
+    memory.worldbuilding.length === 0 &&
+    memory.constraints.length === 0 &&
+    memory.analyzedChapterIds.length === 0
+  )
 }
 
 function upsertAgentStatus(
@@ -5736,7 +5891,9 @@ function AiPanel({
   modelStats,
   canContinue,
   selectedChapterCount,
+  isLoadingFactsAnalysis,
   onAnalyze,
+  onAnalyzeFacts,
   onPauseAnalyze,
   onContinue,
   onCompactMemory,
@@ -5764,7 +5921,9 @@ function AiPanel({
   modelStats: Record<string, ModelAnalysisStat>
   canContinue: boolean
   selectedChapterCount: number
+  isLoadingFactsAnalysis: boolean
   onAnalyze: () => void
+  onAnalyzeFacts: () => void
   onPauseAnalyze: () => void
   onContinue: () => void
   onCompactMemory: () => void
@@ -5853,6 +6012,30 @@ function AiPanel({
                 AI 搜刮
               </Button>
             )}
+            <Button
+              variant="outline"
+              disabled={
+                isAnalyzing ||
+                isWriting ||
+                isCompacting ||
+                isFormatting ||
+                isLoadingFactsAnalysis ||
+                !isMemoryEmpty(project.memory)
+              }
+              onClick={onAnalyzeFacts}
+              title={
+                isMemoryEmpty(project.memory)
+                  ? "合并全部事实并重新生成记忆"
+                  : "仅无记忆时可以使用事实分析"
+              }
+            >
+              {isLoadingFactsAnalysis ? (
+                <Loader2Icon data-icon="inline-start" />
+              ) : (
+                <FileTextIcon data-icon="inline-start" />
+              )}
+              事实分析
+            </Button>
             <Button
               disabled={
                 isAnalyzing || isWriting || isCompacting || !canContinue
@@ -8056,10 +8239,7 @@ function CharacterDetail({
             />
             <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">
-                重要度 {character.importance ?? 1}
-              </Badge>
-              <Badge variant="secondary">
-                出场 {character.appearanceCount ?? character.importance ?? 1} 次
+                出场 {character.appearanceCount ?? 1} 次
               </Badge>
               <EditableBadge
                 label="首次"
@@ -9323,6 +9503,7 @@ type FileEntry = {
   name: string
   path: string
   isDirectory: boolean
+  size?: number
 }
 
 function FileExplorerPanel({
@@ -9392,6 +9573,7 @@ function FileExplorerPanel({
 
   const directories = files.filter((f) => f.isDirectory)
   const selectedDir = selectedFile.split("/")[0]
+  const selectedEntry = files.find((file) => file.path === selectedFile)
 
   return (
     <div className="flex h-full flex-col">
@@ -9431,13 +9613,18 @@ function FileExplorerPanel({
                               key={file.path}
                               type="button"
                               className={cn(
-                                "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                                "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
                                 selectedFile === file.path &&
                                   "bg-muted font-medium"
                               )}
                               onClick={() => void loadFileContent(file.path)}
                             >
-                              {file.name}
+                              <span className="min-w-0 flex-1 truncate">
+                                {file.name}
+                              </span>
+                              <span className="shrink-0 text-muted-foreground">
+                                {formatFileSizeKb(file.size)}
+                              </span>
                             </button>
                           ))}
                       </div>
@@ -9455,12 +9642,17 @@ function FileExplorerPanel({
                         key={file.path}
                         type="button"
                         className={cn(
-                          "w-full rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
                           selectedFile === file.path && "bg-muted font-medium"
                         )}
                         onClick={() => void loadFileContent(file.path)}
                       >
-                        {file.name}
+                        <span className="min-w-0 flex-1 truncate">
+                          {file.name}
+                        </span>
+                        <span className="shrink-0 text-muted-foreground">
+                          {formatFileSizeKb(file.size)}
+                        </span>
                       </button>
                     ))}
                 </div>
@@ -9474,7 +9666,12 @@ function FileExplorerPanel({
             {selectedFile ? (
               <>
                 <div className="flex items-center justify-between border-b px-4 py-2">
-                  <span className="text-xs font-medium">{selectedFile}</span>
+                  <span className="min-w-0 truncate text-xs font-medium">
+                    {selectedFile}
+                    <span className="ml-2 text-muted-foreground">
+                      {formatFileSizeKb(selectedEntry?.size)}
+                    </span>
+                  </span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -9521,4 +9718,8 @@ function FileExplorerPanel({
       </ResizablePanelGroup>
     </div>
   )
+}
+
+function formatFileSizeKb(size?: number) {
+  return `${((size ?? 0) / 1024).toFixed(1)} KB`
 }

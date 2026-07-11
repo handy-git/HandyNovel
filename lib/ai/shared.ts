@@ -28,7 +28,6 @@ export const characterSchema = z.object({
   aliases: z.array(z.string()).optional(),
   role: z.enum(characterRoles),
   disabled: z.boolean().optional(),
-  importance: z.number().optional(),
   appearanceCount: z.number().int().min(1).optional(),
   summary: z.string().optional(),
   appearance: z.string().optional(),
@@ -76,6 +75,24 @@ export const chapterFactSchema = z.object({
   style: z.array(z.string()),
   warnings: z.array(z.string()),
 })
+
+export const savedChapterFactSchema = z
+  .object({
+    batchIndex: z.number().optional(),
+    chapterIds: z.array(z.string()).min(1),
+    chapterRange: z.object({
+      startIndex: z.number(),
+      endIndex: z.number(),
+      startTitle: z.string(),
+      endTitle: z.string(),
+    }),
+    sourceHash: z.string(),
+    extractorVersion: z.number(),
+    fact: z.record(z.string(), z.unknown()),
+    createdAt: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })
+  .passthrough()
 
 export const chapterSchema = z.object({
   id: z.string(),
@@ -147,6 +164,7 @@ export const continueResponseSchema = z.object({
 export type ProjectPayload = z.infer<typeof projectPayloadSchema>
 export type PromptCharacter = z.infer<typeof characterSchema>
 export type ChapterFact = z.infer<typeof chapterFactSchema>
+export type SavedChapterFact = z.infer<typeof savedChapterFactSchema>
 export type AiResponse =
   | z.infer<typeof chapterAnalyzeResponseSchema>
   | z.infer<typeof memoryCompactResponseSchema>
@@ -409,8 +427,7 @@ export function normalizeReturnedMemory(
       aliases: character.aliases ?? [],
       role: character.role,
       disabled: character.disabled ?? false,
-      importance: character.importance ?? 1,
-      appearanceCount: character.appearanceCount ?? character.importance ?? 1,
+      appearanceCount: character.appearanceCount ?? 1,
       summary: character.summary ?? "",
       appearance: character.appearance ?? "",
       personality: character.personality ?? "",
@@ -441,7 +458,6 @@ export function normalizeReturnedCharacters(
     aliases: character.aliases ?? [],
     role: character.role,
     disabled: character.disabled ?? false,
-    importance: character.importance ?? 1,
     appearanceCount: character.appearanceCount ?? 1,
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",

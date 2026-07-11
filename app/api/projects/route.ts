@@ -50,7 +50,6 @@ const projectSchema = z.object({
         aliases: z.array(z.string()),
         role: z.enum(characterRoles),
         disabled: z.boolean().optional(),
-        importance: z.number().min(1),
         appearanceCount: z.number().int().min(1),
         summary: z.string(),
         appearance: z.string(),
