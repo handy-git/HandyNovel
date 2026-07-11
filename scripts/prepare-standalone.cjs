@@ -29,6 +29,7 @@ async function prepareStandalone() {
   await removeBundledLocalState()
   await fs.copy(staticSource, staticTarget)
   await copyAppRouteRuntimes()
+  await copyNextRuntimeDependencies()
 
   if (await fs.pathExists(publicSource)) {
     await fs.copy(publicSource, publicTarget)
@@ -68,6 +69,28 @@ async function copyAppRouteRuntimes() {
         fs.copy(
           path.join(nextServerRuntimeSource, file),
           path.join(nextServerRuntimeTarget, file)
+        )
+      )
+  )
+}
+
+async function copyNextRuntimeDependencies() {
+  const nextPackageSource = path.join(rootDir, "node_modules", "next")
+  const nextPackageRealPath = await fs.realpath(nextPackageSource)
+  const nextRuntimeNodeModulesSource = path.dirname(nextPackageRealPath)
+  const nextRuntimeNodeModulesTarget = path.join(standaloneDir, "node_modules")
+  const entries = await fs.readdir(nextRuntimeNodeModulesSource)
+
+  // Electron dereferences pnpm junctions, so Next must have its own deps
+  // available from standalone/node_modules after packaging.
+  await Promise.all(
+    entries
+      .filter((entry) => entry !== "next" && entry !== ".bin")
+      .map((entry) =>
+        fs.copy(
+          path.join(nextRuntimeNodeModulesSource, entry),
+          path.join(nextRuntimeNodeModulesTarget, entry),
+          { overwrite: true, dereference: true }
         )
       )
   )

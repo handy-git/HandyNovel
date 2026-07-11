@@ -115,10 +115,15 @@ async function startNextServer() {
 function appendStartupLog(message) {
   try {
     const logPath = path.join(configDir, "server.log")
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${message}\n`)
+    fs.appendFileSync(logPath, `[${getShanghaiTimestamp()}] ${message}\n`)
   } catch {
     // Logging must not block app startup.
   }
+}
+
+function getShanghaiTimestamp() {
+  const shanghaiOffset = 8 * 60 * 60 * 1000
+  return new Date(Date.now() + shanghaiOffset).toISOString().replace("Z", "+08:00")
 }
 
 function getFreePort() {
