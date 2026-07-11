@@ -14,7 +14,7 @@ Write-Host ""
 
 if (Test-Path -LiteralPath "dist") {
   Write-Host "正在清理旧的构建产物..."
-  Remove-Item -LiteralPath "dist" -Recurse -Force
+  node -e "require('node:fs').rmSync('dist', { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })"
 }
 
 pnpm run desktop:dist:win
