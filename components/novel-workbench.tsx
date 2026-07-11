@@ -59,7 +59,6 @@ import { useDebouncedCallback } from "use-debounce"
 
 import {
   appendEmptyChapter,
-  buildContinuation,
   buildExportText,
   characterRoles,
   createEmptyMemory,
@@ -71,7 +70,10 @@ import {
   type MemoryItemStatus,
   type NovelProject,
 } from "@/lib/novel"
-import { useNovelStore } from "@/lib/novel-store"
+import {
+  useContinuationPreviewStore,
+  useNovelStore,
+} from "@/lib/novel-store"
 import type {
   AiProvider,
   AppSettings,
@@ -2818,6 +2820,8 @@ export function NovelWorkbench() {
       logName: "",
     })
     let current = project
+    const setContinuationPreview =
+      useContinuationPreviewStore.getState().setPreview
 
     try {
       for (let index = 0; index < total; index += 1) {
@@ -2827,6 +2831,7 @@ export function NovelWorkbench() {
 
         current = saved
         setProject(current)
+        setContinuationPreview(null)
         setAnalysisProgress({ done: index + 1, total })
       }
 
@@ -2834,7 +2839,9 @@ export function NovelWorkbench() {
       toast.success(`已续写 ${total} 章`)
     } catch (error) {
       setAnalysisActivity((activity) => ({ ...activity, status: "done" }))
+      toast.error(error instanceof Error ? error.message : "AI 续写失败")
     } finally {
+      setContinuationPreview(null)
       setIsWriting(false)
     }
   }
@@ -3142,13 +3149,18 @@ export function NovelWorkbench() {
     let writingProject = appendEmptyChapter(current)
     const writingChapter = writingProject.chapters.at(-1)
     let content = ""
-    let lastSyncContent = ""
+    let draftRawContent = ""
+    let revisionRawContent = ""
+    let lastPreviewAt = 0
 
     if (!writingChapter) {
       throw new Error("missing writing chapter")
     }
 
-    setProject(writingProject)
+    useContinuationPreviewStore.getState().setPreview({
+      chapter: writingChapter,
+      phase: "draft",
+    })
     setAnalysisActivity((activity) => ({
       ...activity,
       status: "running",
@@ -3159,12 +3171,17 @@ export function NovelWorkbench() {
       logName: "",
     }))
 
-    function syncWritingProject(next: NovelProject, force = false) {
+    function syncWritingProject(
+      next: NovelProject,
+      force = false,
+      phase: "draft" | "revise" = "draft"
+    ) {
       writingProject = next
-      const newContent = writingProject.chapters.at(-1)?.content ?? ""
-      if (force || newContent !== lastSyncContent) {
-        lastSyncContent = newContent
-        setProject(writingProject)
+      const chapter = writingProject.chapters.at(-1)
+      const now = Date.now()
+      if (chapter && (force || now - lastPreviewAt >= 50)) {
+        lastPreviewAt = now
+        useContinuationPreviewStore.getState().setPreview({ chapter, phase })
       }
     }
 
@@ -3195,6 +3212,7 @@ export function NovelWorkbench() {
         if (!existingDraft) {
           title = writingChapter.title
           content = ""
+          draftRawContent = ""
           syncWritingProject(
             updateChapterContent(writingProject, writingChapter.id, {
               title,
@@ -3284,6 +3302,9 @@ export function NovelWorkbench() {
               runningAgentId = event.agent
             }
             if (event.type === "agentStart") {
+              if (event.agent === "continueRevise") {
+                revisionRawContent = ""
+              }
               updateContinuationAgent(event, "running", providerOverrideId)
             }
             if (event.type === "agentDone") {
@@ -3293,12 +3314,30 @@ export function NovelWorkbench() {
                 existingPlan = event.result
               } else if (event.agent === "continueDraft" && event.result) {
                 existingDraft = { title, content }
+                syncWritingProject(
+                  updateChapterContent(writingProject, writingChapter.id, {
+                    title,
+                    content,
+                  }),
+                  true
+                )
               } else if (event.agent === "continueReview" && event.result) {
                 existingReview = event.result
               }
             }
             if (event.type === "agentSkipped") {
               updateContinuationAgent(event, "done", providerOverrideId)
+              if (event.agent === "continueDraft" && existingDraft) {
+                title = existingDraft.title
+                content = existingDraft.content
+                syncWritingProject(
+                  updateChapterContent(writingProject, writingChapter.id, {
+                    title,
+                    content,
+                  }),
+                  true
+                )
+              }
             }
             if (event.type === "agentError") {
               if (event.agent && isContinuationAgentKey(event.agent)) {
@@ -3320,19 +3359,49 @@ export function NovelWorkbench() {
             }
             if (event.type === "delta" && event.content) {
               hasDelta = true
-              content = `${content}${event.content}`
+              draftRawContent += event.content
+              const parsedDraft = parseDraftPreview(
+                writingChapter.title,
+                draftRawContent
+              )
+              title = parsedDraft.title
+              content = parsedDraft.content
               const deltaTokens = estimateTokens(event.content)
               outputTokens += deltaTokens
-              setAnalysisActivity((activity) => ({
-                ...activity,
-                outputTokens: activity.outputTokens + deltaTokens,
-              }))
-              syncWritingProject(
-                updateChapterContent(writingProject, writingChapter.id, {
-                  content,
-                }),
-                false
+              const now = Date.now()
+              if (now - lastPreviewAt >= 50) {
+                lastPreviewAt = now
+                useContinuationPreviewStore.getState().setPreview({
+                  chapter: {
+                    ...writingChapter,
+                    title,
+                    content,
+                    wordCount: content.replace(/\s/g, "").length,
+                  },
+                  phase: "draft",
+                })
+              }
+            }
+            if (event.type === "revisionDelta" && event.content) {
+              revisionRawContent += event.content
+              outputTokens += estimateTokens(event.content)
+              const revisedDraft = parseDraftPreview(
+                existingDraft?.title || title,
+                revisionRawContent
               )
+              const now = Date.now()
+              if (now - lastPreviewAt >= 50) {
+                lastPreviewAt = now
+                useContinuationPreviewStore.getState().setPreview({
+                  chapter: {
+                    ...writingChapter,
+                    title: revisedDraft.title,
+                    content: revisedDraft.content,
+                    wordCount: revisedDraft.content.replace(/\s/g, "").length,
+                  },
+                  phase: "revise",
+                })
+              }
             }
             if (event.type === "done" && event.draft) {
               title = event.draft.title || title
@@ -3340,17 +3409,14 @@ export function NovelWorkbench() {
               if (!hasDelta) {
                 const doneTokens = estimateTokens(event.draft?.content)
                 outputTokens += doneTokens
-                setAnalysisActivity((activity) => ({
-                  ...activity,
-                  outputTokens: activity.outputTokens + doneTokens,
-                }))
               }
               syncWritingProject(
                 updateChapterContent(writingProject, writingChapter.id, {
                   title,
                   content,
                 }),
-                true
+                true,
+                revisionRawContent ? "revise" : "draft"
               )
               // Store plan from done event if available
               if (event.plan) {
@@ -3362,6 +3428,7 @@ export function NovelWorkbench() {
 
         setAnalysisActivity((activity) => ({
           ...activity,
+          outputTokens: activity.outputTokens + outputTokens,
           runStats: addRunStat(
             activity.runStats,
             inputTokens + outputTokens,
@@ -3376,6 +3443,23 @@ export function NovelWorkbench() {
         }
       } catch (error) {
         lastError = error
+        if (existingDraft) {
+          title = existingDraft.title
+          content = existingDraft.content
+          syncWritingProject(
+            updateChapterContent(writingProject, writingChapter.id, {
+              title,
+              content,
+            }),
+            true
+          )
+        }
+        if (outputTokens > 0) {
+          setAnalysisActivity((activity) => ({
+            ...activity,
+            outputTokens: activity.outputTokens + outputTokens,
+          }))
+        }
         const retryAgentId = failedAgentId || runningAgentId
         const nextProvider = retryProviders[providerIndex]
 
@@ -3401,24 +3485,7 @@ export function NovelWorkbench() {
       }
     }
 
-    const fallback = buildContinuation(current, content)
-    syncWritingProject(
-      updateChapterContent(writingProject, writingChapter.id, {
-        title: fallback.title,
-        content: fallback.content,
-      }),
-      true
-    )
-    setAnalysisActivity((activity) => ({
-      ...activity,
-      outputTokens: activity.outputTokens + estimateTokens(fallback.content),
-    }))
-
-    return {
-      project: writingProject,
-      chapterId: writingChapter.id,
-      title: fallback.title,
-    }
+    throw lastError instanceof Error ? lastError : new Error("AI 续写失败")
   }
 
   function updateContinuationAgent(
@@ -4521,6 +4588,16 @@ function estimateTokens(value: unknown) {
   return Math.max(0, Math.ceil((text?.length ?? 0) / 1.8))
 }
 
+function parseDraftPreview(fallbackTitle: string, raw: string) {
+  const trimmed = raw.trim()
+  const [firstLine = fallbackTitle, ...rest] = trimmed.split("\n")
+
+  return {
+    title: firstLine.replace(/^#+\s*/, "").trim() || fallbackTitle,
+    content: rest.join("\n").trim() || trimmed,
+  }
+}
+
 function createEmptyRunStats(): AnalysisRunStats {
   return {
     count: 0,
@@ -4712,6 +4789,7 @@ function parseStreamEvent(line: string) {
         | "agentError"
         | "title"
         | "delta"
+        | "revisionDelta"
         | "done"
         | "error"
       agent?: string
@@ -5769,12 +5847,16 @@ function EditorPanel({
   hasOriginalContent?: boolean
   onContentChange?: (chapterId: string, content: string) => void
 }) {
+  const continuationPreview = useContinuationPreviewStore(
+    (state) => state.preview
+  )
   const [isEditing, setIsEditing] = useState(false)
   const [editContent, setEditContent] = useState("")
+  const displayedChapter = continuationPreview?.chapter ?? activeChapter
 
   function handleCopy() {
-    if (!activeChapter) return
-    navigator.clipboard.writeText(activeChapter.content).then(() => {
+    if (!displayedChapter) return
+    navigator.clipboard.writeText(displayedChapter.content).then(() => {
       toast.success("已复制到剪贴板")
     })
   }
@@ -5791,7 +5873,7 @@ function EditorPanel({
     }
   }
 
-  if (!activeChapter) {
+  if (!displayedChapter) {
     return <section className="h-full" />
   }
 
@@ -5803,8 +5885,8 @@ function EditorPanel({
             size="icon"
             variant="ghost"
             className="size-8"
-            onClick={() => onFormat(activeChapter.id)}
-            disabled={isFormatting}
+            onClick={() => onFormat(displayedChapter.id)}
+            disabled={isFormatting || Boolean(continuationPreview)}
             title="整理格式"
           >
             {isFormatting ? (
@@ -5851,6 +5933,7 @@ function EditorPanel({
             variant={isEditing ? "secondary" : "ghost"}
             className="size-8"
             onClick={handleEditToggle}
+            disabled={Boolean(continuationPreview)}
             title={isEditing ? "保存并预览" : "编辑"}
           >
             <FileTextIcon className="size-4" />
@@ -5866,9 +5949,20 @@ function EditorPanel({
       ) : (
         <ScrollArea className="flex-1">
           <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
-            <h2 className="text-base font-medium">{activeChapter.title}</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="min-w-0 flex-1 truncate text-base font-medium">
+                {displayedChapter.title}
+              </h2>
+              {continuationPreview ? (
+                <Badge variant="secondary">
+                  {continuationPreview.phase === "revise"
+                    ? "修订预览"
+                    : "续写预览"}
+                </Badge>
+              ) : null}
+            </div>
             <p className="text-sm leading-7 whitespace-pre-wrap">
-              {activeChapter.content}
+              {displayedChapter.content}
             </p>
           </article>
         </ScrollArea>
@@ -7304,7 +7398,7 @@ function FocusCharacterSelect({
               暂无可选角色
             </div>
           ) : (
-            <ScrollArea className="max-h-52">
+            <ScrollArea className="h-52">
               <div className="flex flex-col gap-1 p-1">
                 {characters.map((character) => {
                   const order = normalizedIds.indexOf(character.id)

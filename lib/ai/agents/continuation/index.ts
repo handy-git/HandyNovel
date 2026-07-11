@@ -285,6 +285,11 @@ export async function streamContinuation(
           )
         )
       }
+      const emitRevisionDelta = (content: string) => {
+        controller.enqueue(
+          encoder.encode(toNdjson([{ type: "revisionDelta", content }]))
+        )
+      }
 
       let draftStarted = false
       let draftCompleted = false
@@ -428,7 +433,13 @@ export async function streamContinuation(
           draft,
           providerOverrideId,
           settings.temperatures,
-          { emitAgentStart, emitAgentDone, emitAgentSkipped, emitAgentError },
+          {
+            emitAgentStart,
+            emitAgentDone,
+            emitAgentSkipped,
+            emitAgentError,
+            emitRevisionDelta,
+          },
           existingResults?.review
         )
         controller.enqueue(
@@ -665,6 +676,7 @@ async function finalizeStreamDraft(
     ) => void
     emitAgentSkipped: (agent: ContinuationAgentKey, result: unknown) => void
     emitAgentError: (agent: ContinuationAgentKey, error: unknown) => void
+    emitRevisionDelta: (content: string) => void
   },
   existingReview?: DraftReview
 ) {
@@ -733,15 +745,16 @@ async function finalizeStreamDraft(
         ...defaultThinking,
         model: reviseRunner.model,
         temperature: temperatures?.continueRevise ?? 0.55,
+        stream: true,
         messages: [
           {
             role: "system",
             content:
-              "你是小说修订助手，只根据质检意见修订下一章。不要声称模仿任何现实作者。只输出 JSON。",
+              "你是小说修订助手，只输出修订后的下一章。第一行是章节标题，其后是正文。不要解释修订过程。",
           },
           {
             role: "user",
-            content: reviseContinuationPrompt(
+            content: streamRevisePrompt(
               project,
               prompts,
               context,
@@ -751,18 +764,45 @@ async function finalizeStreamDraft(
             ),
           },
         ],
+      } satisfies ChatCompletionCreateParamsStreaming
+      const reviseLogStartedAt = new Date().toISOString()
+      let revisedContent = ""
+
+      try {
+        const completion = await reviseRunner.client.chat.completions.create(
+          reviseBody
+        )
+        for await (const chunk of completion) {
+          const delta = getChatCompletionDelta(chunk)
+          if (!delta) {
+            continue
+          }
+          revisedContent += delta
+          emit?.emitRevisionDelta(delta)
+        }
+
+        finalDraft = parseStreamDraft(draft.title, revisedContent)
+        assertDraftSuccess(finalDraft, "续写修订", project)
+        await appendAgentLog({
+          ...getContinuationLog(project, "continueRevise"),
+          status: "success",
+          request: reviseBody,
+          response: { content: revisedContent, draft: finalDraft },
+          startedAt: reviseLogStartedAt,
+          endedAt: new Date().toISOString(),
+        })
+      } catch (error) {
+        await appendAgentLog({
+          ...getContinuationLog(project, "continueRevise"),
+          status: "error",
+          request: reviseBody,
+          response: { content: revisedContent },
+          error,
+          startedAt: reviseLogStartedAt,
+          endedAt: new Date().toISOString(),
+        })
+        throw error
       }
-      finalDraft = await reviseContinuation(
-        reviseRunner.client,
-        reviseRunner.model,
-        project,
-        prompts,
-        context,
-        plan,
-        draft,
-        review,
-        temperatures?.continueRevise
-      )
       emit?.emitAgentDone(
         "continueRevise",
         reviseStartedAt,
@@ -920,6 +960,32 @@ function streamContinuePrompt(
     JSON.stringify(plan, null, 2),
     "续写上下文如下：",
     JSON.stringify(context, null, 2).slice(0, 32000),
+  ].join("\n")
+}
+
+function streamRevisePrompt(
+  project: ProjectPayload | undefined,
+  prompts: ContinuationPrompts,
+  context: ContinuationContext,
+  plan: ChapterPlan,
+  draft: Draft,
+  review: DraftReview
+) {
+  return [
+    prompts.continueRevise,
+    "请根据自检意见修订下一章。保留原草稿中可用的场景和表达，只修严重问题。",
+    "修订必须继续遵守章节计划、最近章节、角色状态、时间线、伏笔、金手指、世界观和约束。",
+    ...webNovelFormatRules,
+    "输出格式：第一行章节标题，空一行后输出修订后的正文；正文段落之间继续用空行分隔。不要输出 JSON，不要解释。",
+    `目标字数：${project?.targetWords ?? 3000}`,
+    "章节计划：",
+    JSON.stringify(plan, null, 2),
+    "自检意见：",
+    JSON.stringify(review, null, 2),
+    "续写上下文摘要：",
+    JSON.stringify(context, null, 2).slice(0, 18000),
+    "原草稿：",
+    JSON.stringify(draft, null, 2).slice(0, 36000),
   ].join("\n")
 }
 

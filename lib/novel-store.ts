@@ -15,6 +15,16 @@ type NovelState = {
   resetProject: () => void
 }
 
+export type ContinuationPreview = {
+  chapter: NovelProject["chapters"][number]
+  phase: "draft" | "revise"
+}
+
+type ContinuationPreviewState = {
+  preview: ContinuationPreview | null
+  setPreview: (preview: ContinuationPreview | null) => void
+}
+
 export const useNovelStore = create<NovelState>()(
   persist(
     (set) => ({
@@ -43,4 +53,11 @@ export const useNovelStore = create<NovelState>()(
       }),
     }
   )
+)
+
+export const useContinuationPreviewStore = create<ContinuationPreviewState>()(
+  (set) => ({
+    preview: null,
+    setPreview: (preview) => set({ preview }),
+  })
 )
