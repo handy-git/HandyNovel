@@ -3051,6 +3051,7 @@ export function NovelWorkbench() {
     let writingProject = appendEmptyChapter(current)
     const writingChapter = writingProject.chapters.at(-1)
     let content = ""
+    let lastSyncContent = ""
 
     if (!writingChapter) {
       throw new Error("missing writing chapter")
@@ -3067,9 +3068,13 @@ export function NovelWorkbench() {
       logName: "",
     }))
 
-    function syncWritingProject(next: NovelProject) {
+    function syncWritingProject(next: NovelProject, force = false) {
       writingProject = next
-      setProject(writingProject)
+      const newContent = writingProject.chapters.at(-1)?.content ?? ""
+      if (force || newContent !== lastSyncContent) {
+        lastSyncContent = newContent
+        setProject(writingProject)
+      }
     }
 
     const activeCharacterIds = new Set(
@@ -3103,7 +3108,8 @@ export function NovelWorkbench() {
             updateChapterContent(writingProject, writingChapter.id, {
               title,
               content,
-            })
+            }),
+            true
           )
         }
       }
@@ -3217,7 +3223,8 @@ export function NovelWorkbench() {
               syncWritingProject(
                 updateChapterContent(writingProject, writingChapter.id, {
                   title,
-                })
+                }),
+                true
               )
             }
             if (event.type === "delta" && event.content) {
@@ -3232,7 +3239,8 @@ export function NovelWorkbench() {
               syncWritingProject(
                 updateChapterContent(writingProject, writingChapter.id, {
                   content,
-                })
+                }),
+                false
               )
             }
             if (event.type === "done" && event.draft) {
@@ -3250,7 +3258,8 @@ export function NovelWorkbench() {
                 updateChapterContent(writingProject, writingChapter.id, {
                   title,
                   content,
-                })
+                }),
+                true
               )
               // Store plan from done event if available
               if (event.plan) {
@@ -3306,7 +3315,8 @@ export function NovelWorkbench() {
       updateChapterContent(writingProject, writingChapter.id, {
         title: fallback.title,
         content: fallback.content,
-      })
+      }),
+      true
     )
     setAnalysisActivity((activity) => ({
       ...activity,
@@ -3367,6 +3377,7 @@ export function NovelWorkbench() {
             ? (event.error ?? "执行失败")
             : getAgentDetail(event.result),
       result: status === "done" ? event.result : currentAgent?.result,
+      request: status === "done" ? event.request : currentAgent?.request,
       providerId,
       providerText: getProviderText(providerId, settings.providers),
       retryNextAt: 0,
@@ -3823,7 +3834,20 @@ export function NovelWorkbench() {
                 <Button
                   variant={mainTab === "analysis" ? "secondary" : "outline"}
                   disabled={mainTab === "analysis"}
-                  onClick={() => setMainTab("analysis")}
+                  onClick={() => {
+                    setMainTab("analysis")
+                    const nextVisibility: PanelVisibility = {
+                      chapters: false,
+                      editor: false,
+                      memory: true,
+                    }
+                    setPanelVisibility(nextVisibility)
+                    updateWorkspaceUi({
+                      ...workspaceSettings.ui,
+                      panelVisibility: nextVisibility,
+                    })
+                    applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+                  }}
                 >
                   <BotIcon data-icon="inline-start" />
                   分析
@@ -3831,7 +3855,20 @@ export function NovelWorkbench() {
                 <Button
                   variant={mainTab === "settings" ? "secondary" : "outline"}
                   disabled={mainTab === "settings"}
-                  onClick={() => setMainTab("settings")}
+                  onClick={() => {
+                    setMainTab("settings")
+                    const nextVisibility: PanelVisibility = {
+                      chapters: false,
+                      editor: false,
+                      memory: true,
+                    }
+                    setPanelVisibility(nextVisibility)
+                    updateWorkspaceUi({
+                      ...workspaceSettings.ui,
+                      panelVisibility: nextVisibility,
+                    })
+                    applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+                  }}
                 >
                   <SettingsIcon data-icon="inline-start" />
                   设置
@@ -3841,7 +3878,20 @@ export function NovelWorkbench() {
               <>
                 <Tabs
                   value={mainTab}
-                  onValueChange={(value) => setMainTab(value as MainTab)}
+                  onValueChange={(value) => {
+                    setMainTab(value as MainTab)
+                    const nextVisibility: PanelVisibility = {
+                      chapters: false,
+                      editor: false,
+                      memory: true,
+                    }
+                    setPanelVisibility(nextVisibility)
+                    updateWorkspaceUi({
+                      ...workspaceSettings.ui,
+                      panelVisibility: nextVisibility,
+                    })
+                    applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+                  }}
                 >
                   <TabsList>
                     {visibleMainNavItems.map((item) => (
@@ -3870,14 +3920,40 @@ export function NovelWorkbench() {
                 </Button>
                 <Button
                   variant="outline"
-                  onClick={() => setMainTab("analysis")}
+                  onClick={() => {
+                    setMainTab("analysis")
+                    const nextVisibility: PanelVisibility = {
+                      chapters: false,
+                      editor: false,
+                      memory: true,
+                    }
+                    setPanelVisibility(nextVisibility)
+                    updateWorkspaceUi({
+                      ...workspaceSettings.ui,
+                      panelVisibility: nextVisibility,
+                    })
+                    applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+                  }}
                 >
                   <BotIcon data-icon="inline-start" />
                   分析
                 </Button>
                 <Button
                   variant="outline"
-                  onClick={() => setMainTab("settings")}
+                  onClick={() => {
+                    setMainTab("settings")
+                    const nextVisibility: PanelVisibility = {
+                      chapters: false,
+                      editor: false,
+                      memory: true,
+                    }
+                    setPanelVisibility(nextVisibility)
+                    updateWorkspaceUi({
+                      ...workspaceSettings.ui,
+                      panelVisibility: nextVisibility,
+                    })
+                    applyPanelLayout(normalizePanelLayout(panelLayout, nextVisibility))
+                  }}
                 >
                   <SettingsIcon data-icon="inline-start" />
                   设置
@@ -4556,6 +4632,7 @@ function parseStreamEvent(line: string) {
       draft?: { title: string; content: string }
       note?: string
       plan?: unknown
+      request?: unknown
     }
   } catch {
     throw new Error(`AI 流式返回非 JSON：${line.slice(0, 120)}`)
@@ -5538,30 +5615,8 @@ function EditorPanel({
   hasOriginalContent?: boolean
   onContentChange?: (chapterId: string, content: string) => void
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const autoScrollRef = useRef(true)
   const [isEditing, setIsEditing] = useState(false)
   const [editContent, setEditContent] = useState("")
-
-  useEffect(() => {
-    if (!scrollRef.current || !isFormatting) return
-
-    const el = scrollRef.current
-    if (autoScrollRef.current) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [activeChapter?.content, isFormatting])
-
-  function handleScroll() {
-    if (!scrollRef.current) return
-    const el = scrollRef.current
-    const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 50
-    autoScrollRef.current = isAtBottom
-  }
-
-  useEffect(() => {
-    autoScrollRef.current = true
-  }, [activeChapter?.id])
 
   function handleCopy() {
     if (!activeChapter) return
@@ -5655,7 +5710,7 @@ function EditorPanel({
           onChange={(e) => setEditContent(e.target.value)}
         />
       ) : (
-        <ScrollArea className="flex-1" ref={scrollRef} onScroll={handleScroll}>
+        <ScrollArea className="flex-1">
           <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
             <h2 className="text-base font-medium">{activeChapter.title}</h2>
             <p className="text-sm leading-7 whitespace-pre-wrap">

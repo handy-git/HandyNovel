@@ -234,7 +234,8 @@ export async function streamContinuation(
       const emitAgentDone = (
         agent: ContinuationAgentKey,
         startedAt: number,
-        result: unknown
+        result: unknown,
+        request?: unknown
       ) => {
         const config = continuationAgentConfigs[agent]
         controller.enqueue(
@@ -246,6 +247,7 @@ export async function streamContinuation(
                 label: config.label,
                 elapsedMs: Date.now() - startedAt,
                 result,
+                request,
               },
             ])
           )
@@ -305,6 +307,22 @@ export async function streamContinuation(
               "continuePlan",
               providerOverrideId
             )
+            const planBody = {
+              ...defaultThinking,
+              model: planRunner.model,
+              temperature: settings.temperatures?.continuePlan ?? 0.35,
+              messages: [
+                {
+                  role: "system",
+                  content:
+                    "你是小说章节规划助手，只规划下一章关键节拍，不写正文。不要声称模仿任何现实作者。只输出 JSON。",
+                },
+                {
+                  role: "user",
+                  content: planContinuationPrompt(project, prompts, context),
+                },
+              ],
+            }
             plan = await planContinuation(
               planRunner.client,
               planRunner.model,
@@ -313,7 +331,7 @@ export async function streamContinuation(
               context,
               settings.temperatures?.continuePlan
             )
-            emitAgentDone("continuePlan", planStartedAt, plan)
+            emitAgentDone("continuePlan", planStartedAt, plan, planBody)
           } catch (error) {
             emitAgentError("continuePlan", error)
             throw error
@@ -384,7 +402,7 @@ export async function streamContinuation(
               endedAt: new Date().toISOString(),
             })
             title = parsed.title
-            emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed))
+            emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed), draftBody)
             draftCompleted = true
             draft = parsed
           } catch (error) {
@@ -643,7 +661,8 @@ async function finalizeStreamDraft(
     emitAgentDone: (
       agent: ContinuationAgentKey,
       startedAt: number,
-      result: unknown
+      result: unknown,
+      request?: unknown
     ) => void
     emitAgentSkipped: (agent: ContinuationAgentKey, result: unknown) => void
     emitAgentError: (agent: ContinuationAgentKey, error: unknown) => void
@@ -663,6 +682,28 @@ async function finalizeStreamDraft(
         "continueReview",
         providerOverrideId
       )
+      const reviewBody = {
+        ...defaultThinking,
+        model: reviewRunner.model,
+        temperature: temperatures?.continueReview ?? 0.2,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是小说续写质检助手，只检查下一章是否承接上下文和章节计划。不要润色正文。只输出 JSON。",
+          },
+          {
+            role: "user",
+            content: reviewContinuationPrompt(
+              project,
+              prompts,
+              context,
+              plan,
+              draft
+            ),
+          },
+        ],
+      }
       review = await reviewContinuation(
         reviewRunner.client,
         reviewRunner.model,
@@ -673,7 +714,7 @@ async function finalizeStreamDraft(
         draft,
         temperatures?.continueReview
       )
-      emit?.emitAgentDone("continueReview", reviewStartedAt, review)
+      emit?.emitAgentDone("continueReview", reviewStartedAt, review, reviewBody)
     } catch (error) {
       emit?.emitAgentError("continueReview", error)
       throw error
@@ -689,6 +730,29 @@ async function finalizeStreamDraft(
         "continueRevise",
         providerOverrideId
       )
+      const reviseBody = {
+        ...defaultThinking,
+        model: reviseRunner.model,
+        temperature: temperatures?.continueRevise ?? 0.55,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是小说修订助手，只根据质检意见修订下一章。不要声称模仿任何现实作者。只输出 JSON。",
+          },
+          {
+            role: "user",
+            content: reviseContinuationPrompt(
+              project,
+              prompts,
+              context,
+              plan,
+              draft,
+              review
+            ),
+          },
+        ],
+      }
       finalDraft = await reviseContinuation(
         reviseRunner.client,
         reviseRunner.model,
@@ -703,7 +767,8 @@ async function finalizeStreamDraft(
       emit?.emitAgentDone(
         "continueRevise",
         reviseStartedAt,
-        summarizeDraft(finalDraft)
+        summarizeDraft(finalDraft),
+        reviseBody
       )
     } catch (error) {
       emit?.emitAgentError("continueRevise", error)
