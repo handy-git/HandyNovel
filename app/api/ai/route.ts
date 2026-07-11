@@ -31,6 +31,14 @@ const requestSchema = z.object({
     title: z.string(),
     content: z.string(),
   }).optional(),
+  existingResults: z.object({
+    plan: z.unknown().optional(),
+    draft: z.object({
+      title: z.string(),
+      content: z.string(),
+    }).optional(),
+    review: z.unknown().optional(),
+  }).optional(),
 })
 
 export async function POST(request: Request) {
@@ -53,7 +61,7 @@ export async function POST(request: Request) {
   }
 
   if (mode === "continue" && parsed.data.stream) {
-    return streamContinuation(project, parsed.data.providerOverrideId)
+    return streamContinuation(project, parsed.data.providerOverrideId, parsed.data.existingResults as { plan?: { titleHint: string; goal: string; opening: string; keyBeats: string[]; characterMoves: string[]; continuityNotes: string[]; foreshadows: string[]; avoid: string[] }; draft?: { title: string; content: string }; review?: { pass: boolean; severity: "low" | "medium" | "high"; issues: string[]; revisionAdvice: string } })
   }
 
   if (mode === "chapterAnalyze" && parsed.data.stream) {

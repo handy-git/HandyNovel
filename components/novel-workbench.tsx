@@ -3086,26 +3086,37 @@ export function NovelWorkbench() {
       Math.max(1, workspaceSettings.analyzeRetryDelaySeconds) * 1000
     let title = writingChapter.title
     let lastError: unknown = null
+    let existingPlan: unknown = undefined
+    let existingDraft: { title: string; content: string } | undefined = undefined
+    let existingReview: unknown = undefined
 
     for (const [
       providerIndex,
       providerOverrideId,
     ] of providerOverrideIds.entries()) {
       if (providerIndex > 0) {
-        title = writingChapter.title
-        content = ""
-        syncWritingProject(
-          updateChapterContent(writingProject, writingChapter.id, {
-            title,
-            content,
-          })
-        )
+        // Don't clear title/content - keep existing results for retry
+        if (!existingDraft) {
+          title = writingChapter.title
+          content = ""
+          syncWritingProject(
+            updateChapterContent(writingProject, writingChapter.id, {
+              title,
+              content,
+            })
+          )
+        }
       }
 
       const requestPayload = {
         mode: "continue",
         stream: true,
         providerOverrideId,
+        existingResults: {
+          plan: existingPlan,
+          draft: existingDraft,
+          review: existingReview,
+        },
         project: {
           name: current.name,
           targetWords: effectiveTargetWords,
@@ -3180,6 +3191,17 @@ export function NovelWorkbench() {
             }
             if (event.type === "agentDone") {
               updateContinuationAgent(event, "done", providerOverrideId)
+              // Store successful results for retry
+              if (event.agent === "continuePlan" && event.result) {
+                existingPlan = event.result
+              } else if (event.agent === "continueDraft" && event.result) {
+                existingDraft = { title, content }
+              } else if (event.agent === "continueReview" && event.result) {
+                existingReview = event.result
+              }
+            }
+            if (event.type === "agentSkipped") {
+              updateContinuationAgent(event, "done", providerOverrideId)
             }
             if (event.type === "agentError") {
               if (event.agent && isContinuationAgentKey(event.agent)) {
@@ -3230,6 +3252,10 @@ export function NovelWorkbench() {
                   content,
                 })
               )
+              // Store plan from done event if available
+              if (event.plan) {
+                existingPlan = event.plan
+              }
             }
           }
         }
@@ -4513,6 +4539,7 @@ function parseStreamEvent(line: string) {
       type:
         | "agentStart"
         | "agentDone"
+        | "agentSkipped"
         | "agentError"
         | "title"
         | "delta"
@@ -4528,6 +4555,7 @@ function parseStreamEvent(line: string) {
       content?: string
       draft?: { title: string; content: string }
       note?: string
+      plan?: unknown
     }
   } catch {
     throw new Error(`AI 流式返回非 JSON：${line.slice(0, 120)}`)
@@ -7561,6 +7589,13 @@ function MemorySectionPanel({
 }) {
   const [statusFilter, setStatusFilter] = useState<MemoryItemStatus | "all">("all")
 
+  const statusCounts = {
+    all: items.length,
+    "进行中": items.filter((item) => (item.status ?? "进行中") === "进行中").length,
+    "已解决": items.filter((item) => item.status === "已解决").length,
+    "已废弃": items.filter((item) => item.status === "已废弃").length,
+  }
+
   const filteredItems = statusFilter === "all"
     ? items
     : items.filter((item) => (item.status ?? "进行中") === statusFilter)
@@ -7578,28 +7613,28 @@ function MemorySectionPanel({
             className="cursor-pointer"
             onClick={() => setStatusFilter("all")}
           >
-            全部
+            全部 {statusCounts.all}
           </Badge>
           <Badge
             variant={statusFilter === "进行中" ? "default" : "outline"}
             className="cursor-pointer"
             onClick={() => setStatusFilter("进行中")}
           >
-            进行中
+            进行中 {statusCounts["进行中"]}
           </Badge>
           <Badge
             variant={statusFilter === "已解决" ? "default" : "outline"}
             className="cursor-pointer"
             onClick={() => setStatusFilter("已解决")}
           >
-            已解决
+            已解决 {statusCounts["已解决"]}
           </Badge>
           <Badge
             variant={statusFilter === "已废弃" ? "default" : "outline"}
             className="cursor-pointer"
             onClick={() => setStatusFilter("已废弃")}
           >
-            已废弃
+            已废弃 {statusCounts["已废弃"]}
           </Badge>
         </div>
       </div>
@@ -7969,6 +8004,9 @@ function CharacterDetail({
               onChange={(value) => updateList("notes", value)}
             />
             <div className="flex flex-wrap gap-2">
+              <Badge variant="secondary">
+                重要度 {character.importance ?? 1}
+              </Badge>
               <EditableBadge
                 label="首次"
                 value={character.firstSeen}

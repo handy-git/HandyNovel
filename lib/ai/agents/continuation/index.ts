@@ -201,7 +201,12 @@ export async function callContinuation(
 
 export async function streamContinuation(
   project: ProjectPayload | undefined,
-  providerOverrideId?: string
+  providerOverrideId?: string,
+  existingResults?: {
+    plan?: ChapterPlan
+    draft?: Draft
+    review?: DraftReview
+  }
 ) {
   const settings = await getWorkspaceSettings()
   const encoder = new TextEncoder()
@@ -246,6 +251,21 @@ export async function streamContinuation(
           )
         )
       }
+      const emitAgentSkipped = (agent: ContinuationAgentKey, result: unknown) => {
+        const config = continuationAgentConfigs[agent]
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([
+              {
+                type: "agentSkipped",
+                agent,
+                label: config.label,
+                result,
+              },
+            ])
+          )
+        )
+      }
       const emitAgentError = (agent: ContinuationAgentKey, error: unknown) => {
         const config = continuationAgentConfigs[agent]
         controller.enqueue(
@@ -271,121 +291,141 @@ export async function streamContinuation(
       try {
         const prompts = getContinuationPrompts(project, settings.prompts)
         const context = buildContinuationContext(project)
-        emitAgentStart("continuePlan")
-        const planStartedAt = Date.now()
+
+        // Plan: skip if already exists
         let plan: ChapterPlan
-        try {
-          const planRunner = await createContinuationRunner(
-            "continuePlan",
+        if (existingResults?.plan) {
+          plan = existingResults.plan
+          emitAgentSkipped("continuePlan", plan)
+        } else {
+          emitAgentStart("continuePlan")
+          const planStartedAt = Date.now()
+          try {
+            const planRunner = await createContinuationRunner(
+              "continuePlan",
+              providerOverrideId
+            )
+            plan = await planContinuation(
+              planRunner.client,
+              planRunner.model,
+              project,
+              prompts,
+              context,
+              settings.temperatures?.continuePlan
+            )
+            emitAgentDone("continuePlan", planStartedAt, plan)
+          } catch (error) {
+            emitAgentError("continuePlan", error)
+            throw error
+          }
+        }
+
+        // Draft: skip if already exists
+        let draft: Draft
+        if (existingResults?.draft) {
+          draft = existingResults.draft
+          title = draft.title
+          content = draft.content
+          emitAgentSkipped("continueDraft", summarizeDraft(draft))
+        } else {
+          emitAgentStart("continueDraft")
+          draftStarted = true
+          const draftStartedAt = Date.now()
+          const draftLogStartedAt = new Date().toISOString()
+          const draftRunner = await createContinuationRunner(
+            "continueDraft",
             providerOverrideId
           )
-          plan = await planContinuation(
-            planRunner.client,
-            planRunner.model,
-            project,
-            prompts,
-            context,
-            settings.temperatures?.continuePlan
-          )
-          emitAgentDone("continuePlan", planStartedAt, plan)
-        } catch (error) {
-          emitAgentError("continuePlan", error)
-          throw error
-        }
+          const draftBody = {
+            ...defaultThinking,
+            model: draftRunner.model,
+            temperature: settings.temperatures?.continueDraft ?? 0.75,
+            stream: true,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "你是小说续写助手，只输出下一章正文。第一行是章节标题，其后是正文。不要解释写作方法。",
+              },
+              {
+                role: "user",
+                content: streamContinuePrompt(project, prompts, context, plan),
+              },
+            ],
+          } satisfies ChatCompletionCreateParamsStreaming
 
-        emitAgentStart("continueDraft")
-        draftStarted = true
-        const draftStartedAt = Date.now()
-        const draftLogStartedAt = new Date().toISOString()
-        const draftRunner = await createContinuationRunner(
-          "continueDraft",
-          providerOverrideId
-        )
-        const draftBody = {
-          ...defaultThinking,
-          model: draftRunner.model,
-          temperature: settings.temperatures?.continueDraft ?? 0.75,
-          stream: true,
-          messages: [
-            {
-              role: "system",
-              content:
-                "你是小说续写助手，只输出下一章正文。第一行是章节标题，其后是正文。不要解释写作方法。",
-            },
-            {
-              role: "user",
-              content: streamContinuePrompt(project, prompts, context, plan),
-            },
-          ],
-        } satisfies ChatCompletionCreateParamsStreaming
+          try {
+            const completion = await draftRunner.client.chat.completions.create(
+              draftBody
+            )
 
-        try {
-          const completion = await draftRunner.client.chat.completions.create(
-            draftBody
-          )
-
-          for await (const chunk of completion) {
-            const delta = getChatCompletionDelta(chunk)
-            if (!delta) {
-              continue
+            for await (const chunk of completion) {
+              const delta = getChatCompletionDelta(chunk)
+              if (!delta) {
+                continue
+              }
+              content += delta
+              controller.enqueue(
+                encoder.encode(toNdjson([{ type: "delta", content: delta }]))
+              )
             }
-            content += delta
-            controller.enqueue(
-              encoder.encode(toNdjson([{ type: "delta", content: delta }]))
-            )
-          }
 
-          const parsed = parseStreamDraft(title, content)
-          assertDraftSuccess(parsed, "正文续写", project)
-          await appendAgentLog({
-            ...getContinuationLog(project, "continueDraft"),
-            status: "success",
-            request: draftBody,
-            response: {
-              content,
-              draft: parsed,
-            },
-            startedAt: draftLogStartedAt,
-            endedAt: new Date().toISOString(),
-          })
-          title = parsed.title
-          emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed))
-          draftCompleted = true
-          const finalDraft = await finalizeStreamDraft(
-            project,
-            prompts,
-            context,
-            plan,
-            parsed,
-            providerOverrideId,
-            settings.temperatures,
-            { emitAgentStart, emitAgentDone, emitAgentError }
-          )
-          controller.enqueue(
-            encoder.encode(
-              toNdjson([
-                {
-                  type: "done",
-                  draft: finalDraft.draft,
-                  note: finalDraft.note,
-                },
-              ])
-            )
-          )
-        } catch (error) {
-          await appendAgentLog({
-            ...getContinuationLog(project, "continueDraft"),
-            status: "error",
-            request: draftBody,
-            response: {
-              content,
-            },
-            error,
-            startedAt: draftLogStartedAt,
-            endedAt: new Date().toISOString(),
-          })
-          throw error
+            const parsed = parseStreamDraft(title, content)
+            assertDraftSuccess(parsed, "正文续写", project)
+            await appendAgentLog({
+              ...getContinuationLog(project, "continueDraft"),
+              status: "success",
+              request: draftBody,
+              response: {
+                content,
+                draft: parsed,
+              },
+              startedAt: draftLogStartedAt,
+              endedAt: new Date().toISOString(),
+            })
+            title = parsed.title
+            emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed))
+            draftCompleted = true
+            draft = parsed
+          } catch (error) {
+            await appendAgentLog({
+              ...getContinuationLog(project, "continueDraft"),
+              status: "error",
+              request: draftBody,
+              response: {
+                content,
+              },
+              error,
+              startedAt: draftLogStartedAt,
+              endedAt: new Date().toISOString(),
+            })
+            throw error
+          }
         }
+
+        const finalDraft = await finalizeStreamDraft(
+          project,
+          prompts,
+          context,
+          plan,
+          draft,
+          providerOverrideId,
+          settings.temperatures,
+          { emitAgentStart, emitAgentDone, emitAgentSkipped, emitAgentError },
+          existingResults?.review
+        )
+        controller.enqueue(
+          encoder.encode(
+            toNdjson([
+              {
+                type: "done",
+                draft: finalDraft.draft,
+                note: finalDraft.note,
+                plan,
+              },
+            ])
+          )
+        )
       } catch (error) {
         if (draftStarted && !draftCompleted) {
           emitAgentError("continueDraft", error)
@@ -605,31 +645,39 @@ async function finalizeStreamDraft(
       startedAt: number,
       result: unknown
     ) => void
+    emitAgentSkipped: (agent: ContinuationAgentKey, result: unknown) => void
     emitAgentError: (agent: ContinuationAgentKey, error: unknown) => void
-  }
+  },
+  existingReview?: DraftReview
 ) {
-  emit?.emitAgentStart("continueReview")
-  const reviewStartedAt = Date.now()
+  // Review: skip if already exists
   let review: DraftReview
-  try {
-    const reviewRunner = await createContinuationRunner(
-      "continueReview",
-      providerOverrideId
-    )
-    review = await reviewContinuation(
-      reviewRunner.client,
-      reviewRunner.model,
-      project,
-      prompts,
-      context,
-      plan,
-      draft,
-      temperatures?.continueReview
-    )
-    emit?.emitAgentDone("continueReview", reviewStartedAt, review)
-  } catch (error) {
-    emit?.emitAgentError("continueReview", error)
-    throw error
+  if (existingReview) {
+    review = existingReview
+    emit?.emitAgentSkipped("continueReview", review)
+  } else {
+    emit?.emitAgentStart("continueReview")
+    const reviewStartedAt = Date.now()
+    try {
+      const reviewRunner = await createContinuationRunner(
+        "continueReview",
+        providerOverrideId
+      )
+      review = await reviewContinuation(
+        reviewRunner.client,
+        reviewRunner.model,
+        project,
+        prompts,
+        context,
+        plan,
+        draft,
+        temperatures?.continueReview
+      )
+      emit?.emitAgentDone("continueReview", reviewStartedAt, review)
+    } catch (error) {
+      emit?.emitAgentError("continueReview", error)
+      throw error
+    }
   }
 
   let finalDraft = draft
