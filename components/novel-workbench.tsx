@@ -61,7 +61,7 @@ import {
   appendEmptyChapter,
   buildContinuation,
   buildExportText,
-  createEmptyMemory,
+  characterRoles,
   mergeMemory,
   updateChapterContent,
   type CharacterProfile,
@@ -322,7 +322,6 @@ type AnalysisError = {
 
 type CharacterTextKey =
   | "name"
-  | "role"
   | "summary"
   | "appearance"
   | "personality"
@@ -356,15 +355,10 @@ const defaultPanelVisibility: PanelVisibility = {
   memory: true,
 }
 
-const characterRoleOptions = [
-  { value: "主角", label: "主角" },
-  { value: "女配", label: "女配" },
-  { value: "男配", label: "男配" },
-  { value: "反派", label: "反派" },
-  { value: "伙伴", label: "伙伴" },
-  { value: "工具人", label: "工具人" },
-  { value: "龙套", label: "龙套" },
-]
+const characterRoleOptions = characterRoles.map((role) => ({
+  value: role,
+  label: role,
+}))
 
 const mainNavItems: Array<{ value: MainTab; label: string; compact: boolean }> =
   [
@@ -2537,7 +2531,7 @@ export function NovelWorkbench() {
             startedAt,
             finishedAt: 0,
             elapsedMs: 0,
-            detail: "去重、压缩和校准长期记忆",
+            detail: "校准长期记忆状态并永久保留已有内容",
             providerId: provider.id,
             providerText: getProviderText(provider.id, settings.providers),
             retryNextAt: 0,
@@ -2706,8 +2700,8 @@ export function NovelWorkbench() {
 
     setIsWriting(true)
     saveWorkspaceSettings({
-      ...workspaceSettings,
-      ui: { ...workspaceSettings.ui, chapterOrder: "desc" },
+        ...workspaceSettings,
+        ui: { ...workspaceSettings.ui, chapterOrder: "desc" },
     }, false)
     const total = Math.max(1, effectiveContinueChapterCount)
     setAnalysisProgress({ done: 0, total })
@@ -3712,8 +3706,8 @@ export function NovelWorkbench() {
     setMainTab("ai")
     updateProject({ activeChapterId: nextActiveChapterId })
     void saveWorkspaceSettings({
-      ...workspaceSettings,
-      ui: { ...workspaceSettings.ui, activeChapterId: nextActiveChapterId },
+        ...workspaceSettings,
+        ui: { ...workspaceSettings.ui, activeChapterId: nextActiveChapterId },
     }, false)
     const currentProject = useNovelStore.getState().project
     if (!currentProject) {
@@ -4051,14 +4045,14 @@ export function NovelWorkbench() {
               onDeleteChapters={(chapterIds) => void deleteChapters(chapterIds)}
               onOrderChange={(order) =>
                 saveWorkspaceSettings({
-                  ...workspaceSettings,
-                  ui: { ...workspaceSettings.ui, chapterOrder: order },
+                    ...workspaceSettings,
+                    ui: { ...workspaceSettings.ui, chapterOrder: order },
                 }, false)
               }
               onShowChapterTitleChange={(show) =>
                 saveWorkspaceSettings({
-                  ...workspaceSettings,
-                  ui: { ...workspaceSettings.ui, showChapterTitle: show },
+                    ...workspaceSettings,
+                    ui: { ...workspaceSettings.ui, showChapterTitle: show },
                 }, false)
               }
               onOpenWorkspace={() => void openProjectWorkspace()}
@@ -4405,8 +4399,8 @@ function normalizePanelLayout(
   const nextLayout: PanelLayout = { chapters: 0, editor: 0, memory: 0 }
   visibleKeys.forEach((key, index) => {
     nextLayout[key] = index === visibleKeys.length - 1
-      ? 100 - each * (visibleKeys.length - 1)
-      : each
+        ? 100 - each * (visibleKeys.length - 1)
+        : each
   })
 
   return nextLayout
@@ -5073,10 +5067,15 @@ function formatDuration(ms: number) {
 }
 
 function createCompactedMemory(current: Memory, incoming: Memory): Memory {
-  return mergeMemory(createEmptyMemory(), {
-    ...incoming,
-    analyzedChapterIds: current.analyzedChapterIds,
-  })
+  return mergeMemory(
+    current,
+    {
+      ...incoming,
+      summary: current.summary,
+      analyzedChapterIds: current.analyzedChapterIds,
+    },
+    { allowNewItems: false }
+  )
 }
 
 function formatMemoryCountChanges(before: Memory, after: Memory) {
@@ -5101,7 +5100,7 @@ function formatMemoryCountChanges(before: Memory, after: Memory) {
     })
     .filter(Boolean)
 
-  return changes.length > 0 ? changes.join("；") : "数量无变化，已去重压缩内容"
+  return changes.length > 0 ? changes.join("；") : "数量无变化，已有内容均保留"
 }
 
 function collectMemoryHighlights(memory?: Memory) {
@@ -7652,8 +7651,8 @@ function MemorySectionPanel({
   }
 
   const filteredItems = statusFilter === "all"
-    ? items
-    : items.filter((item) => (item.status ?? "进行中") === statusFilter)
+      ? items
+      : items.filter((item) => (item.status ?? "进行中") === statusFilter)
 
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
@@ -7911,21 +7910,21 @@ function CharacterPanel({
                       <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-medium text-primary-foreground">
                         {character.name.slice(0, 1) || "人"}
                       </div>
-                       <div className="min-w-0 flex-1">
-                         <CardTitle className="truncate text-sm">
-                           {character.name}
-                         </CardTitle>
-                       </div>
-                       {character.role ? (
-                         <Badge variant="secondary" className="shrink-0">
-                           {character.role}
-                         </Badge>
-                       ) : null}
-                       {character.disabled ? (
-                         <Badge variant="outline" className="shrink-0">
-                           已禁用
-                         </Badge>
-                       ) : null}
+                      <div className="min-w-0 flex-1">
+                        <CardTitle className="truncate text-sm">
+                          {character.name}
+                        </CardTitle>
+                      </div>
+                      {character.role ? (
+                        <Badge variant="secondary" className="shrink-0">
+                          {character.role}
+                        </Badge>
+                      ) : null}
+                      {character.disabled ? (
+                        <Badge variant="outline" className="shrink-0">
+                          已禁用
+                        </Badge>
+                      ) : null}
                     </CardHeader>
                   </Card>
                 </button>
@@ -7968,35 +7967,32 @@ function CharacterDetail({
               <div className="flex size-12 items-center justify-center rounded-full bg-primary text-base font-medium text-primary-foreground">
                 {character.name.slice(0, 1) || "人"}
               </div>
-               <div className="min-w-0">
-                 <EditableTitle
-                   value={character.name}
-                   onSave={(value) => updateText("name", value)}
-                 />
-                 <Select
-                   value={character.role || ""}
-                   onValueChange={(value) => value && updateText("role", value)}
-                 >
-                   <SelectTrigger className="mt-1 h-7 w-28 border-none text-xs text-muted-foreground shadow-none">
-                     <SelectValue placeholder="设置身份" />
-                   </SelectTrigger>
-                   <SelectContent>
-                     {characterRoleOptions.map((option) => (
-                       <SelectItem key={option.value} value={option.value}>
-                         {option.label}
-                       </SelectItem>
-                     ))}
-                     {character.role &&
-                     !characterRoleOptions.some(
-                       (option) => option.value === character.role
-                     ) ? (
-                       <SelectItem value={character.role}>
-                         {character.role}
-                       </SelectItem>
-                     ) : null}
-                   </SelectContent>
-                 </Select>
-               </div>
+              <div className="min-w-0">
+                <EditableTitle
+                  value={character.name}
+                  onSave={(value) => updateText("name", value)}
+                />
+                <Select
+                  value={character.role || ""}
+                  onValueChange={(value) =>
+                    value &&
+                    onChange(character.id, {
+                      role: value as CharacterProfile["role"],
+                    })
+                  }
+                >
+                  <SelectTrigger className="mt-1 h-7 w-28 border-none text-xs text-muted-foreground shadow-none">
+                    <SelectValue placeholder="设置身份" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {characterRoleOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <Toggle
                 pressed={character.disabled ?? false}
                 variant="outline"
@@ -8061,6 +8057,9 @@ function CharacterDetail({
             <div className="flex flex-wrap gap-2">
               <Badge variant="secondary">
                 重要度 {character.importance ?? 1}
+              </Badge>
+              <Badge variant="secondary">
+                出场 {character.appearanceCount ?? character.importance ?? 1} 次
               </Badge>
               <EditableBadge
                 label="首次"
@@ -8946,11 +8945,11 @@ function SettingsPanel({
                         }
                         onTemperatureChange={(value) =>
                           onWorkspaceSettingsChange({
-                            ...workspaceSettings,
-                            temperatures: {
-                              ...workspaceSettings.temperatures,
-                              [scene.key]: value,
-                            },
+                              ...workspaceSettings,
+                              temperatures: {
+                                ...workspaceSettings.temperatures,
+                                [scene.key]: value,
+                              },
                           }, false)
                         }
                       />

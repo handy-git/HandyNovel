@@ -8,14 +8,28 @@ export type Chapter = {
   uploadedAt?: string
 }
 
+/** 系统支持的角色类型 */
+export const characterRoles = [
+  "主角",
+  "女配",
+  "男配",
+  "反派",
+  "伙伴",
+  "工具人",
+  "龙套",
+] as const
+
+export type CharacterRole = (typeof characterRoles)[number]
+
 /** 角色档案 */
 export type CharacterProfile = {
   id: string
   name: string
   aliases: string[]
-  role: string
+  role: CharacterRole
   disabled?: boolean
   importance: number
+  appearanceCount: number
   summary: string
   appearance: string
   personality: string
@@ -258,53 +272,66 @@ export function getActiveChapter(project: NovelProject) {
 
 /**
  * 合并记忆数据
- * 用于将AI搜刮结果合并到现有记忆中，自动去重和限制数量
+ * 用于将AI搜刮或整理结果合并到现有记忆中，已有内容不会被移除
  */
-export function mergeMemory(base: Memory, incoming: MemoryInput): Memory {
+export function mergeMemory(
+  base: Memory,
+  incoming: MemoryInput,
+  options: {
+    countCharacterAppearances?: boolean
+    allowNewItems?: boolean
+  } = {}
+): Memory {
   const normalizedBase = normalizeMemory(base)
-  const normalizedIncoming = normalizeMemory({ ...normalizedBase, ...incoming })
+  const normalizedIncoming = normalizeMemory(incoming)
+  const allowNewItems = options.allowNewItems ?? true
 
   return {
     summary: incoming.summary?.trim() || normalizedBase.summary,
     outline: mergeMemoryItems(
       normalizedBase.outline,
       normalizedIncoming.outline,
-      80
+      allowNewItems
     ),
     characters: mergeCharacters(
       normalizedBase.characters,
-      normalizedIncoming.characters
+      normalizedIncoming.characters,
+      options.countCharacterAppearances ?? false,
+      allowNewItems
     ),
-    style: mergeMemoryItems(normalizedBase.style, normalizedIncoming.style, 40),
+    style: mergeMemoryItems(
+      normalizedBase.style,
+      normalizedIncoming.style,
+      allowNewItems
+    ),
     timeline: mergeMemoryItems(
       normalizedBase.timeline,
       normalizedIncoming.timeline,
-      80
+      allowNewItems
     ),
     unresolved: mergeMemoryItems(
       normalizedBase.unresolved,
       normalizedIncoming.unresolved,
-      80
+      allowNewItems
     ),
     goldenFinger: mergeMemoryItems(
       normalizedBase.goldenFinger,
       normalizedIncoming.goldenFinger,
-      60
+      allowNewItems
     ),
     worldbuilding: mergeMemoryItems(
       normalizedBase.worldbuilding,
       normalizedIncoming.worldbuilding,
-      60
+      allowNewItems
     ),
     constraints: mergeMemoryItems(
       normalizedBase.constraints,
       normalizedIncoming.constraints,
-      60
+      allowNewItems
     ),
     analyzedChapterIds: mergeList(
       normalizedBase.analyzedChapterIds,
-      normalizedIncoming.analyzedChapterIds,
-      10000
+      normalizedIncoming.analyzedChapterIds
     ),
   }
 }
@@ -408,14 +435,22 @@ function createCharacterProfile(
   character: Partial<CharacterProfile> & { name: string }
 ): CharacterProfile {
   const name = character.name.trim() || "未命名"
+  const role = characterRoles.includes(character.role as CharacterRole)
+    ? (character.role as CharacterRole)
+    : "龙套"
+  const importance = Math.max(1, character.importance ?? 1)
 
   return {
     id: character.id || createStableId(name),
     name,
     aliases: character.aliases ?? [],
-    role: character.role ?? "角色",
+    role,
     disabled: character.disabled ?? false,
-    importance: character.importance ?? 1,
+    importance,
+    appearanceCount: Math.max(
+      1,
+      character.appearanceCount ?? character.importance ?? 1
+    ),
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",
     personality: character.personality ?? "",
@@ -431,55 +466,98 @@ function createCharacterProfile(
 
 function mergeCharacters(
   base: CharacterProfile[],
-  incoming: CharacterProfile[]
+  incoming: CharacterProfile[],
+  countAppearances: boolean,
+  allowNewItems: boolean
 ) {
   const map = new Map<string, CharacterProfile>()
+  const identityMap = new Map<string, string>()
 
-  for (const character of base) {
-    map.set(character.name, createCharacterProfile(character))
+  for (const [index, character] of base.entries()) {
+    const current = createCharacterProfile(character)
+    let key = current.id || `角色-${index}`
+    while (map.has(key)) {
+      key = `${key}-${index}`
+    }
+    map.set(key, current)
+    for (const identity of [current.id, current.name, ...current.aliases]) {
+      const normalizedIdentity = identity.trim().toLowerCase()
+      if (!identityMap.has(normalizedIdentity)) {
+        identityMap.set(normalizedIdentity, key)
+      }
+    }
   }
   for (const character of incoming) {
-    const current = map.get(character.name)
-    map.set(
-      character.name,
-      current
-        ? {
-            ...current,
-            ...character,
-            disabled: current.disabled ?? character.disabled ?? false,
-            importance: (current.importance ?? 1) + 1,
-            aliases: mergeList(current.aliases, character.aliases, 12),
-            relationships: mergeList(
-              current.relationships,
-              character.relationships,
-              20
-            ),
-            abilities: mergeList(current.abilities, character.abilities, 20),
-            notes: mergeList(current.notes, character.notes, 30),
-          }
-        : createCharacterProfile(character)
-    )
+    const next = createCharacterProfile(character)
+    const matchedKey = [next.id, next.name, ...next.aliases]
+      .map((identity) => identityMap.get(identity.trim().toLowerCase()))
+      .find(Boolean)
+    const current = matchedKey ? map.get(matchedKey) : undefined
+    if (!current && !allowNewItems) {
+      continue
+    }
+    const appearanceIncrement = countAppearances
+      ? Math.max(1, next.appearanceCount)
+      : 0
+    const merged = current
+      ? {
+          ...current,
+          ...next,
+          id: current.id,
+          disabled: current.disabled ?? false,
+          importance: countAppearances
+            ? current.importance + appearanceIncrement
+            : current.importance,
+          appearanceCount: countAppearances
+            ? current.appearanceCount + appearanceIncrement
+            : current.appearanceCount,
+          summary: next.summary || current.summary,
+          appearance: next.appearance || current.appearance,
+          personality: next.personality || current.personality,
+          motivation: next.motivation || current.motivation,
+          status: next.status || current.status,
+          firstSeen: current.firstSeen || next.firstSeen,
+          lastSeen: next.lastSeen || current.lastSeen,
+          aliases: mergeList(current.aliases, next.aliases),
+          relationships: mergeList(current.relationships, next.relationships),
+          abilities: mergeList(current.abilities, next.abilities),
+          notes: mergeList(current.notes, next.notes),
+        }
+      : {
+          ...next,
+          importance: countAppearances ? appearanceIncrement : next.importance,
+          appearanceCount: countAppearances
+            ? appearanceIncrement
+            : next.appearanceCount,
+        }
+
+    let key = matchedKey || merged.id
+    while (!matchedKey && map.has(key)) {
+      key = `${key}-${map.size}`
+    }
+    map.set(key, merged)
+    for (const identity of [merged.id, merged.name, ...merged.aliases]) {
+      const normalizedIdentity = identity.trim().toLowerCase()
+      if (!identityMap.has(normalizedIdentity)) {
+        identityMap.set(normalizedIdentity, key)
+      }
+    }
   }
 
-  return [...map.values()]
-    .sort((a, b) => (b.importance ?? 1) - (a.importance ?? 1))
-    .slice(0, 80)
+  return [...map.values()].sort((a, b) => b.importance - a.importance)
 }
 
-function mergeList(base: string[], incoming: string[], limit: number) {
-  const seen = new Set<string>()
-  const list: string[] = []
+function mergeList(base: string[], incoming: string[]) {
+  const list = [...base]
+  const seen = new Set(base.map((item) => item?.trim()).filter(Boolean))
 
-  for (const item of [...base, ...incoming]) {
+  for (const item of incoming) {
     const value = item?.trim()
     if (!value || seen.has(value)) {
       continue
     }
     seen.add(value)
     list.push(value)
-    if (list.length >= limit) {
-      break
-    }
   }
 
   return list
@@ -532,31 +610,49 @@ function createMemoryItem(
 function mergeMemoryItems(
   base: MemoryItem[],
   incoming: MemoryItem[],
-  limit: number
+  allowNewItems: boolean
 ) {
   const map = new Map<string, MemoryItem>()
+  const textMap = new Map<string, string>()
 
-  for (const item of base) {
-    map.set(item.text, createMemoryItem(item))
+  const idMap = new Map<string, string>()
+
+  for (const [index, item] of base.entries()) {
+    const current = createMemoryItem(item)
+    let key = current.id || `记忆-${index}`
+    while (map.has(key)) {
+      key = `${key}-${index}`
+    }
+    map.set(key, current)
+    if (!idMap.has(current.id)) {
+      idMap.set(current.id, key)
+    }
+    if (!textMap.has(current.text)) {
+      textMap.set(current.text, key)
+    }
   }
   for (const item of incoming) {
     const next = createMemoryItem(item)
-    const current = map.get(next.text)
-    map.set(
-      next.text,
-      current
-        ? {
-            ...current,
-            ...next,
-            firstSeen: current.firstSeen || next.firstSeen,
-            lastSeen: next.lastSeen || current.lastSeen,
-            importance: Math.max(current.importance ?? 3, next.importance ?? 3),
-          }
-        : next
-    )
+    const currentKey = idMap.get(next.id) ?? textMap.get(next.text)
+    const current = currentKey ? map.get(currentKey) : undefined
+    if (current) {
+      map.set(currentKey!, { ...current, status: next.status })
+      continue
+    }
+    if (!allowNewItems) {
+      continue
+    }
+
+    let key = next.id
+    while (map.has(key)) {
+      key = `${key}-${map.size}`
+    }
+    map.set(key, next)
+    idMap.set(next.id, key)
+    textMap.set(next.text, key)
   }
 
-  return [...map.values()].slice(0, limit)
+  return [...map.values()]
 }
 
 function createStableId(value: string) {

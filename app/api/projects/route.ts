@@ -4,7 +4,11 @@ import { NextResponse } from "next/server"
 import path from "node:path"
 import fs from "fs-extra"
 
-import { createProject, type NovelProjectInput } from "@/lib/novel"
+import {
+  characterRoles,
+  createProject,
+  type NovelProjectInput,
+} from "@/lib/novel"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import { listProjects, saveProject } from "@/lib/workspace"
 
@@ -44,8 +48,10 @@ const projectSchema = z.object({
         id: z.string(),
         name: z.string(),
         aliases: z.array(z.string()),
-        role: z.string(),
+        role: z.enum(characterRoles),
         disabled: z.boolean().optional(),
+        importance: z.number().min(1),
+        appearanceCount: z.number().int().min(1),
         summary: z.string(),
         appearance: z.string(),
         personality: z.string(),

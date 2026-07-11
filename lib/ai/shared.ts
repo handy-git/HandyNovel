@@ -8,6 +8,7 @@ import { z } from "zod"
 
 import {
   buildContinuation,
+  characterRoles,
   type CharacterProfile,
   type Draft,
   type Memory,
@@ -25,9 +26,10 @@ export const characterSchema = z.object({
   id: z.string().optional(),
   name: z.string(),
   aliases: z.array(z.string()).optional(),
-  role: z.string().optional(),
+  role: z.enum(characterRoles),
   disabled: z.boolean().optional(),
   importance: z.number().optional(),
+  appearanceCount: z.number().int().min(1).optional(),
   summary: z.string().optional(),
   appearance: z.string().optional(),
   personality: z.string().optional(),
@@ -52,7 +54,9 @@ export const memoryItemSchema = z.object({
 export const chapterFactCharacterSchema = z.object({
   name: z.string(),
   aliases: z.array(z.string()).optional(),
-  role: z.string().optional(),
+  role: z.enum(characterRoles),
+  appearance: z.string().optional(),
+  appearanceCount: z.number().int().min(1),
   changes: z.array(z.string()).optional(),
   relationships: z.array(z.string()).optional(),
   abilities: z.array(z.string()).optional(),
@@ -403,9 +407,10 @@ export function normalizeReturnedMemory(
       id: character.id || createId(character.name),
       name: character.name,
       aliases: character.aliases ?? [],
-      role: character.role ?? "角色",
+      role: character.role,
       disabled: character.disabled ?? false,
       importance: character.importance ?? 1,
+      appearanceCount: character.appearanceCount ?? character.importance ?? 1,
       summary: character.summary ?? "",
       appearance: character.appearance ?? "",
       personality: character.personality ?? "",
@@ -434,9 +439,10 @@ export function normalizeReturnedCharacters(
     id: character.id || createId(character.name),
     name: character.name,
     aliases: character.aliases ?? [],
-    role: character.role ?? "角色",
+    role: character.role,
     disabled: character.disabled ?? false,
     importance: character.importance ?? 1,
+    appearanceCount: character.appearanceCount ?? 1,
     summary: character.summary ?? "",
     appearance: character.appearance ?? "",
     personality: character.personality ?? "",
@@ -493,16 +499,11 @@ export function formatPromptMemoryItems(
 }
 
 export function formatActiveMemoryItems(
-  items: z.infer<typeof memoryItemSchema>[],
-  topN = 3
+  items: z.infer<typeof memoryItemSchema>[]
 ) {
   const active = items.filter((item) => (item.status ?? "进行中") === "进行中")
-  const others = items
-    .filter((item) => (item.status ?? "进行中") !== "进行中")
-    .sort((a, b) => (b.importance ?? 3) - (a.importance ?? 3))
-    .slice(0, topN)
 
-  return [...active, ...others].map((item) => {
+  return active.map((item) => {
     const normalized = createReturnedMemoryItem(item)
     return {
       内容: normalized.text,

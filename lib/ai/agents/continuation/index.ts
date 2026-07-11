@@ -16,7 +16,6 @@ import {
   defaultThinking,
   fallbackMemory,
   formatActiveMemoryItems,
-  formatPromptMemoryItems,
   getChatCompletionDelta,
   getFocusedCharacters,
   getFocusCharacterPrompt,

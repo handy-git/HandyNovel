@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions"
 
-import { mergeMemory, type Memory } from "@/lib/novel"
+import { characterRoles, mergeMemory, type Memory } from "@/lib/novel"
 import { getAppSettings, getProviderForScene, type SceneKey } from "@/lib/app-settings"
 import {
   appendAnalyzeLog,
@@ -34,11 +34,11 @@ import {
 
 /** 章节分析Agent类型列表 */
 export const chapterAgentKeys = [
-  "plot",       // 剧情Agent
-  "timeline",   // 时间线Agent
+  "plot", // 剧情Agent
+  "timeline", // 时间线Agent
   "characters", // 角色Agent
-  "setting",    // 设定Agent
-  "style",      // 风格Agent
+  "setting", // 设定Agent
+  "style", // 风格Agent
 ] as const
 
 export type ChapterAgentKey = (typeof chapterAgentKeys)[number]
@@ -63,7 +63,7 @@ type SavedChapterFact = {
 // 事实抽取Agent常量
 const factExtractAgentId = "factExtract"
 const factExtractAgentLabel = "事实抽取 Agent"
-const factExtractorVersion = 1
+const factExtractorVersion = 2
 
 // 各Agent的响应Schema定义
 const plotAgentResponseSchema = z.object({
@@ -277,11 +277,11 @@ export async function streamChapterAnalyze(
           try {
             const startedAt = Date.now()
             const { fact: chapterFactResult, request: factRequest } = await getOrCreateChapterFact(
-              project,
-              settings.prompts,
-              providerOverrideId,
-              settings.temperatures?.factExtract
-            )
+                project,
+                settings.prompts,
+                providerOverrideId,
+                settings.temperatures?.factExtract
+              )
             chapterFact = chapterFactResult
             controller.enqueue(
               encoder.encode(
@@ -558,18 +558,24 @@ function buildChapterAnalyzeResponse(
     (result): result is Extract<ChapterAgentResult, { agent: "style" }> =>
       result.agent === "style"
   )
-  const memory = mergeMemory(base, {
-    summary: plot?.data.summary || base.summary,
-    outline: plot?.data.outline ?? [],
-    characters: normalizeReturnedCharacters(characters?.data.characters ?? []),
-    timeline: timeline?.data.timeline ?? [],
-    style: style?.data.style ?? [],
-    unresolved: setting?.data.unresolved ?? [],
-    goldenFinger: setting?.data.goldenFinger ?? [],
-    worldbuilding: setting?.data.worldbuilding ?? [],
-    constraints: setting?.data.constraints ?? [],
-    analyzedChapterIds: chapters.map((chapter) => chapter.id),
-  })
+  const memory = mergeMemory(
+    base,
+    {
+      summary: plot?.data.summary || base.summary,
+      outline: plot?.data.outline ?? [],
+      characters: normalizeReturnedCharacters(
+        characters?.data.characters ?? []
+      ),
+      timeline: timeline?.data.timeline ?? [],
+      style: style?.data.style ?? [],
+      unresolved: setting?.data.unresolved ?? [],
+      goldenFinger: setting?.data.goldenFinger ?? [],
+      worldbuilding: setting?.data.worldbuilding ?? [],
+      constraints: setting?.data.constraints ?? [],
+      analyzedChapterIds: chapters.map((chapter) => chapter.id),
+    },
+    { countCharacterAppearances: true }
+  )
 
   return {
     mode: "chapterAnalyze",
@@ -746,14 +752,15 @@ function chapterFactPrompt(
     "1. summary 写本批次整体发生了什么，控制在 200 字内。",
     "2. events 记录本批次主要事件、冲突、选择、结果和状态变化。",
     "3. timeline 记录明确或隐含的事件顺序、时间推进、阶段变化和因果承接。",
-    "4. characters 记录本批次出现或被提及的重要角色，包括身份、别名、关系、动机、能力、资源、伤势、位置、情绪、立场和状态变化。",
-    "5. settings 记录组织、地点、势力、规则、功法、物品、资源、制度、任务、契约等设定事实。",
-    "6. foreshadows 记录伏笔、悬念、未解问题、隐藏身份、异常细节、未来承诺和可能回收点。",
-    "7. goldenFinger 记录系统、特殊能力、外挂、血脉、天赋、法宝、技能、资源优势及其限制。",
-    "8. worldbuilding 记录世界观、势力结构、修炼体系、等级体系、地理、历史、经济、社会规则。",
-    "9. constraints 记录后续续写必须遵守的硬约束，例如角色不能知道的信息、能力限制、关系状态、时间地点、承诺、伤势、资源消耗。",
-    "10. style 记录本批次可观察到的文本风格事实，例如视角、叙事节奏、对白比例、爽点节奏、句式、常用描写方式。不要提任何现实作者。",
-    "11. warnings 记录原文中疑似矛盾、缺失、跳章、称谓不一致、角色身份不确定、时间线不清等问题。",
+    "4. characters 只记录本批次实际出场的重要角色，包括类型、身份、别名、外貌、关系、动机、能力、资源、伤势、位置、情绪、立场和状态变化；仅被提及不计入出场。",
+    `5. role 只能从系统角色类型中选择：${characterRoles.join("、")}；appearance 必须优先提取原文中的五官、体型、发型、衣着和辨识特征，原文没有则留空，禁止编造；appearanceCount 统计角色在本批次实际出场的次数。`,
+    "6. settings 记录组织、地点、势力、规则、功法、物品、资源、制度、任务、契约等设定事实。",
+    "7. foreshadows 记录伏笔、悬念、未解问题、隐藏身份、异常细节、未来承诺和可能回收点。",
+    "8. goldenFinger 记录系统、特殊能力、外挂、血脉、天赋、法宝、技能、资源优势及其限制。",
+    "9. worldbuilding 记录世界观、势力结构、修炼体系、等级体系、地理、历史、经济、社会规则。",
+    "10. constraints 记录后续续写必须遵守的硬约束，例如角色不能知道的信息、能力限制、关系状态、时间地点、承诺、伤势、资源消耗。",
+    "11. style 记录本批次可观察到的文本风格事实，例如视角、叙事节奏、对白比例、爽点节奏、句式、常用描写方式。不要提任何现实作者。",
+    "12. warnings 记录原文中疑似矛盾、缺失、跳章、称谓不一致、角色身份不确定、时间线不清等问题。",
     "输出要求：只输出 JSON，不要解释，不要使用 Markdown。所有字段必须存在，没有内容则返回空数组或空字符串。数组元素使用简短但完整的中文句子。不要输出原文大段摘抄。",
     "当前批次章节：",
     JSON.stringify(chapters, null, 2),
@@ -765,7 +772,9 @@ function chapterFactPrompt(
     '  "characters": [{',
     '    "name": "角色名",',
     '    "aliases": ["别名"],',
-    '    "role": "身份/定位",',
+    `    "role": "${characterRoles.join("/")}",`,
+    '    "appearance": "原文明示的外貌描写，无则为空字符串",',
+    '    "appearanceCount": 1,',
     '    "changes": ["本批次状态变化"],',
     '    "relationships": ["关系变化"],',
     '    "abilities": ["能力/资源/限制"],',
@@ -794,11 +803,11 @@ function plotAgentPrompt(
     "任务：把当前批次章节作为一个整体，分析剧情推进和大纲变化，输出本批次合并后的增量，不要重写完整项目记忆。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "重要规则：旧的大纲条目如果已解决或已废弃，更新其 status 字段；新增条目要克制，只添加对后续续写有重要影响的大纲节点，不要添加细枝末节。",
-    "已有轻量剧情记忆：",
+    "已有完整剧情记忆：",
     JSON.stringify(
       {
         摘要: memory.summary,
-        大纲: formatPromptMemoryItems(memory.outline).slice(-20),
+        大纲: formatPromptMemoryItems(memory.outline),
       },
       null,
       2
@@ -826,10 +835,10 @@ function timelineAgentPrompt(
     "任务：把当前批次章节作为一个整体，分析时间线节点、事件顺序、阶段变化和因果承接，输出本批次合并后的增量。",
     "记忆条目必须完整填写：text、firstSeen、lastSeen、status、importance。status 只能是中文：进行中、已解决、已废弃；importance 为 1-5。",
     "重要规则：旧的时间线条目如果已解决或已废弃，更新其 status 字段；新增条目要克制，只添加对后续续写有重要影响的时间线节点，不要添加细枝末节。",
-    "已有轻量时间线记忆：",
+    "已有完整时间线记忆：",
     JSON.stringify(
       {
-        时间线: formatPromptMemoryItems(memory.timeline).slice(-30),
+        时间线: formatPromptMemoryItems(memory.timeline),
       },
       null,
       2
@@ -853,19 +862,23 @@ function characterAgentPrompt(
 
   return [
     prompts.characterAnalyze,
-    "任务：把当前批次章节作为一个整体，分析角色信息，输出本批次出现或状态变化的角色合并增量。",
+    "任务：把当前批次章节作为一个整体，分析角色信息，只输出本批次实际出场的角色增量。",
     "优先复用已有角色 id/name/aliases；不确定同一人时在 notes 中说明，不要硬合并。",
+    `role 只能从系统角色类型中选择：${characterRoles.join("、")}。`,
+    "appearance 必须保留已有外貌，并补充当前原文明示的五官、体型、发型、衣着和辨识特征；原文没有新描写时复用已有内容，禁止编造。",
+    "appearanceCount 必须填写角色在当前批次实际出场的次数，仅被提及不计数。",
     "已有角色索引：",
     JSON.stringify(
       memory.characters
         .filter((character) => !character.disabled)
-        .slice(0, 80)
         .map((character) => ({
           id: character.id,
           name: character.name,
           aliases: character.aliases,
           role: character.role,
+          appearanceCount: character.appearanceCount,
           summary: character.summary,
+          appearance: character.appearance,
           status: character.status,
           lastSeen: character.lastSeen,
         })),
@@ -880,7 +893,8 @@ function characterAgentPrompt(
     '    "id": "稳定短标识，已有角色必须复用原 id",',
     '    "name": "角色名",',
     '    "aliases": ["别名"],',
-    '    "role": "定位",',
+    `    "role": "${characterRoles.join("/")}",`,
+    '    "appearanceCount": 1,',
     '    "summary": "人物设定摘要",',
     '    "appearance": "外貌",',
     '    "personality": "性格",',
@@ -912,10 +926,10 @@ function settingAgentPrompt(
     "已有轻量设定记忆：",
     JSON.stringify(
       {
-        伏笔: formatPromptMemoryItems(memory.unresolved).slice(-20),
-        金手指: formatPromptMemoryItems(memory.goldenFinger).slice(-20),
-        世界观: formatPromptMemoryItems(memory.worldbuilding).slice(-20),
-        约束: formatPromptMemoryItems(memory.constraints).slice(-20),
+        伏笔: formatPromptMemoryItems(memory.unresolved),
+        金手指: formatPromptMemoryItems(memory.goldenFinger),
+        世界观: formatPromptMemoryItems(memory.worldbuilding),
+        约束: formatPromptMemoryItems(memory.constraints),
       },
       null,
       2
@@ -949,7 +963,7 @@ function styleAgentPrompt(
     "已有轻量风格记忆：",
     JSON.stringify(
       {
-        风格: formatPromptMemoryItems(memory.style).slice(-20),
+        风格: formatPromptMemoryItems(memory.style),
       },
       null,
       2
