@@ -571,7 +571,7 @@ export async function listLogFiles(): Promise<FileEntry[]> {
         if (subEntry.isFile() && subEntry.name.endsWith(".json")) {
           files.push({
             name: subEntry.name,
-            path: path.join(entry.name, subEntry.name),
+            path: path.posix.join(entry.name, subEntry.name),
             isDirectory: false,
           })
         }
