@@ -5895,7 +5895,7 @@ function EditorPanel({
               <SparklesIcon className="size-4" />
             )}
           </Button>
-          {hasOriginalContent && (
+          {hasOriginalContent && activeChapter && (
             <>
               <Button
                 size="icon"
