@@ -18,7 +18,6 @@ import {
 import type {
   AnalysisActivity,
   AnalysisChapterRun,
-  AnalysisCompactRun,
   AnalysisError,
 } from "@/components/novel-workbench/analysis-types"
 import { MetricItem } from "@/components/novel-workbench/metric-item"
@@ -37,20 +36,17 @@ import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { AiProvider, SceneKey, WebDAVSyncState } from "@/lib/app-settings"
 import type { ModelAnalysisStat } from "@/lib/model-stats"
-import type { NovelProject } from "@/lib/novel"
 import { cn } from "@/lib/utils"
 
 type AiRunPanelProps = {
-  project: NovelProject
   isAnalyzing: boolean
-  isAnalyzeStopping: boolean
-  isCompacting: boolean
   isWriting: boolean
   isFormatting: boolean
   progress: { done: number; total: number }
   activity: AnalysisActivity
   error: AnalysisError | null
   modelStats: Record<string, ModelAnalysisStat>
+  processedCount: number
   pendingCount: number
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
@@ -63,16 +59,14 @@ type AiRunPanelProps = {
 }
 
 export function AiRunPanel({
-  project,
   isAnalyzing,
-  isAnalyzeStopping,
-  isCompacting,
   isWriting,
   isFormatting,
   progress,
   activity,
   error,
   modelStats,
+  processedCount,
   pendingCount,
   providers,
   sceneProviderIds,
@@ -85,12 +79,7 @@ export function AiRunPanel({
 }: AiRunPanelProps) {
   const [now, setNow] = useState(() => Date.now())
   const active =
-    isAnalyzing ||
-    isCompacting ||
-    isWriting ||
-    isFormatting ||
-    activity.status === "stopping" ||
-    Boolean(error?.nextRetryAt)
+    isAnalyzing || isWriting || isFormatting || Boolean(error?.nextRetryAt)
   const percent = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0
@@ -98,18 +87,14 @@ export function AiRunPanel({
     ? "整理中"
     : isWriting
       ? "续写中"
-      : isCompacting
-        ? "梳理中"
-        : isAnalyzeStopping || activity.status === "stopping"
-          ? "暂停中"
-          : isAnalyzing
-            ? "搜刮中"
-            : activity.status === "done"
-              ? "已完成"
-              : "待命"
+      : isAnalyzing
+        ? "处理中"
+        : activity.status === "done"
+          ? "已完成"
+          : "待命"
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
-    : `已分析 ${project.memory.analyzedChapterIds.length} 章`
+    : `已提取 ${processedCount} 章事实`
   const chapterActivityKey = JSON.stringify([
     activity.chapters.map((chapter) => [
       chapter.id,
@@ -117,7 +102,6 @@ export function AiRunPanel({
       chapter.attempts.length,
       chapter.attempts.at(-1)?.status ?? "",
     ]),
-    activity.compactions.map((compact) => [compact.id, compact.status]),
   ])
   const agentActivityKey = JSON.stringify(
     activity.agents.map((agent) => [
@@ -161,7 +145,6 @@ export function AiRunPanel({
             <ChapterRunSummary
               key={chapterActivityKey}
               chapters={activity.chapters}
-              compactions={activity.compactions}
             />
             <Badge variant={active ? "default" : "secondary"}>
               {statusLabel}
@@ -173,7 +156,7 @@ export function AiRunPanel({
         <div className="flex flex-col gap-4">
           <RunProgress
             progress={progress}
-            analyzedCount={project.memory.analyzedChapterIds.length}
+            processedCount={processedCount}
             pendingCount={pendingCount}
             percent={percent}
           />
@@ -207,12 +190,12 @@ export function AiRunPanel({
 
 function RunProgress({
   progress,
-  analyzedCount,
+  processedCount,
   pendingCount,
   percent,
 }: {
   progress: { done: number; total: number }
-  analyzedCount: number
+  processedCount: number
   pendingCount: number
   percent: number
 }) {
@@ -222,10 +205,10 @@ function RunProgress({
         <span>
           {progress.total
             ? `${progress.done} / ${progress.total} 章`
-            : `已分析 ${analyzedCount} 章`}
+            : `已提取 ${processedCount} 章`}
         </span>
         <span>
-          {progress.total ? `${percent}%` : `待搜刮 ${pendingCount} 章`}
+          {progress.total ? `${percent}%` : `待提取 ${pendingCount} 章`}
         </span>
       </div>
       <Progress value={percent} />
@@ -283,7 +266,7 @@ function AnalysisErrorPanel({ error }: { error: AnalysisError | null }) {
       <AlertTitle>
         {error.skipped
           ? "本章已跳过"
-          : `搜刮失败 ${error.retryCount}/${error.maxRetries}`}
+          : `分析失败 ${error.retryCount}/${error.maxRetries}`}
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-3">
         <span>
@@ -294,15 +277,9 @@ function AnalysisErrorPanel({ error }: { error: AnalysisError | null }) {
   )
 }
 
-type RunFilter = "all" | "done" | "failed" | "running" | "compact"
+type RunFilter = "all" | "done" | "failed" | "running"
 
-function ChapterRunSummary({
-  chapters,
-  compactions,
-}: {
-  chapters: AnalysisChapterRun[]
-  compactions: AnalysisCompactRun[]
-}) {
+function ChapterRunSummary({ chapters }: { chapters: AnalysisChapterRun[] }) {
   const [open, setOpen] = useState(false)
   const [side, setSide] = useState<"top" | "bottom">("bottom")
   const [openChapterId, setOpenChapterId] = useState("")
@@ -322,7 +299,7 @@ function ChapterRunSummary({
     setOpen((current) => !current)
   }
 
-  if (chapters.length === 0 && compactions.length === 0) {
+  if (chapters.length === 0) {
     return null
   }
 
@@ -331,13 +308,11 @@ function ChapterRunSummary({
       <Button ref={buttonRef} variant="outline" size="sm" onClick={toggleOpen}>
         <CheckCircle2Icon />
         成功 {stats.done}/{stats.total}
-        {compactions.length > 0 ? ` · 梳理 ${compactions.length}` : ""}
       </Button>
       {open ? (
         <RunSummaryPopover
           side={side}
           chapters={chapters}
-          compactions={compactions}
           filter={filter}
           openChapterId={openChapterId}
           onFilterChange={setFilter}
@@ -355,7 +330,6 @@ function ChapterRunSummary({
 function RunSummaryPopover({
   side,
   chapters,
-  compactions,
   filter,
   openChapterId,
   onFilterChange,
@@ -363,7 +337,6 @@ function RunSummaryPopover({
 }: {
   side: "top" | "bottom"
   chapters: AnalysisChapterRun[]
-  compactions: AnalysisCompactRun[]
   filter: RunFilter
   openChapterId: string
   onFilterChange: (filter: RunFilter) => void
@@ -381,13 +354,10 @@ function RunSummaryPopover({
     }
     return filter === "running" && chapter.status === "running"
   })
-  const filteredCompactions =
-    filter === "all" || filter === "compact" ? [...compactions].reverse() : []
   const filters: Array<[RunFilter, string, number]> = [
     ["done", "成功", stats.done],
     ["failed", "失败", stats.failed],
     ["running", "运行", stats.running],
-    ["compact", "梳理", compactions.length],
     ["all", "总数", stats.total],
   ]
 
@@ -398,7 +368,7 @@ function RunSummaryPopover({
         side === "top" ? "bottom-full mb-2" : "top-full mt-2"
       )}
     >
-      <div className="mb-3 grid grid-cols-5 gap-1.5">
+      <div className="mb-3 grid grid-cols-4 gap-1.5">
         {filters.map(([value, label, count]) => (
           <RunFilterButton
             key={value}
@@ -411,8 +381,7 @@ function RunSummaryPopover({
       </div>
       <ScrollArea className="h-[min(24rem,calc(100vh-12rem))]">
         <div className="flex flex-col gap-2 pr-2">
-          <CompactionRuns compactions={filteredCompactions} />
-          {filteredCompactions.length === 0 && filteredChapters.length === 0 ? (
+          {filteredChapters.length === 0 ? (
             <div className="rounded-md border bg-background p-3 text-xs text-muted-foreground">
               暂无对应记录
             </div>
@@ -427,50 +396,6 @@ function RunSummaryPopover({
           ))}
         </div>
       </ScrollArea>
-    </div>
-  )
-}
-
-function CompactionRuns({
-  compactions,
-}: {
-  compactions: AnalysisCompactRun[]
-}) {
-  if (compactions.length === 0) {
-    return null
-  }
-  return (
-    <div className="rounded-md border bg-background">
-      <div className="border-b px-2 py-1.5 text-xs font-medium">记忆梳理</div>
-      <div className="flex flex-col gap-1 px-2 py-2">
-        {compactions.map((compact, index) => (
-          <div
-            key={compact.id}
-            className="rounded-md bg-muted/50 p-2 text-xs leading-5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">
-                第 {compactions.length - index} 次 ·{" "}
-                {compact.source === "auto" ? "自动" : "手动"}
-              </span>
-              <Badge
-                variant={
-                  compact.status === "error" ? "destructive" : "secondary"
-                }
-              >
-                {getCompactStatusLabel(compact.status)}
-              </Badge>
-            </div>
-            <div className="mt-1 text-muted-foreground">
-              {formatCompactAfterChapter(compact)}
-            </div>
-            <div className="text-muted-foreground">
-              {compact.elapsedMs ? formatDuration(compact.elapsedMs) : "运行中"}{" "}
-              · {compact.message}
-            </div>
-          </div>
-        ))}
-      </div>
     </div>
   )
 }
@@ -581,18 +506,6 @@ function getChapterRunStatusLabel(status: AnalysisChapterRun["status"]) {
   if (status === "done") return "成功"
   if (status === "skipped") return "已跳过"
   return "失败"
-}
-
-function getCompactStatusLabel(status: AnalysisCompactRun["status"]) {
-  if (status === "running") return "运行中"
-  if (status === "done") return "成功"
-  return "失败"
-}
-
-function formatCompactAfterChapter(compact: AnalysisCompactRun) {
-  return compact.afterChapterIndex > 0
-    ? `第 ${compact.afterChapterIndex} 章后梳理`
-    : `已分析 ${compact.analyzedCount} 章后梳理`
 }
 
 function RunFilterButton({

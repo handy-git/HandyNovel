@@ -12,8 +12,8 @@ import { useAnalysisState } from "@/components/novel-workbench/use-analysis-stat
 import { useChapterAnalysisController } from "@/components/novel-workbench/use-chapter-analysis-controller"
 import { useContinuationController } from "@/components/novel-workbench/use-continuation-controller"
 import { useFormattingController } from "@/components/novel-workbench/use-formatting-controller"
+import { useFactExtraction } from "@/components/novel-workbench/use-fact-extraction"
 import { useFactsAnalysis } from "@/components/novel-workbench/use-facts-analysis"
-import { useMemoryCompactionController } from "@/components/novel-workbench/use-memory-compaction-controller"
 import type { AppSettings, WorkspaceSettings } from "@/lib/app-settings"
 import type { NovelProject } from "@/lib/novel"
 
@@ -56,22 +56,8 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     setProject: options.setProject,
     saveProject: options.saveProject,
     saveWorkspaceSettings: options.saveWorkspaceSettings,
-    prepareProject: (project) => analyzeRecentChaptersBeforeContinue(project),
     waitAgentRetry: analysis.waitAgentRetry,
     setAnalysisProgress: analysis.setAnalysisProgress,
-    setAnalysisActivity: analysis.setAnalysisActivity,
-  })
-  const compaction = useMemoryCompactionController({
-    project: options.project,
-    settings: options.settings,
-    workspaceSettings: options.workspaceSettings,
-    isAnalyzing: analysis.isAnalyzing,
-    isWriting,
-    agentRetryNowRef: analysis.agentRetryNowRef,
-    setProject: options.setProject,
-    saveProject: options.saveProject,
-    recordModelStats: options.recordModelStats,
-    waitAgentRetry: analysis.waitAgentRetry,
     setAnalysisActivity: analysis.setAnalysisActivity,
   })
   const formatting = useFormattingController({
@@ -79,7 +65,6 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     providerId: options.settings.sceneProviderIds.formatCleanup,
     isAnalyzing: analysis.isAnalyzing,
     isWriting,
-    isCompacting: compaction.isCompacting,
     analysisAgentsRef: analysis.analysisAgentsRef,
     setProject: options.setProject,
     saveProject: options.saveProject,
@@ -91,18 +76,12 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
       dispatchActiveRetry({
         agentId,
         isWriting,
-        isCompacting: compaction.isCompacting,
         isAnalyzing: analysis.isAnalyzing,
         retryNow: isRetryableAgentKey(agentId)
           ? analysis.agentRetryNowRef.current[agentId]
           : undefined,
       }),
-    [
-      analysis.agentRetryNowRef,
-      analysis.isAnalyzing,
-      compaction.isCompacting,
-      isWriting,
-    ]
+    [analysis.agentRetryNowRef, analysis.isAnalyzing, isWriting]
   )
   const chapterAnalysis = useChapterAnalysisController({
     project: options.project,
@@ -110,7 +89,6 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     workspaceSettings: options.workspaceSettings,
     isAnalyzing: analysis.isAnalyzing,
     analysisActivity: analysis.analysisActivity,
-    shouldStopAnalyzeRef: analysis.shouldStopAnalyzeRef,
     agentRetryNowRef: analysis.agentRetryNowRef,
     chapterAgentResultsRef: analysis.chapterAgentResultsRef,
     chapterFactRef: analysis.chapterFactRef,
@@ -118,49 +96,51 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     analysisAgentsRef: analysis.analysisAgentsRef,
     agentProviderAttemptsRef: analysis.agentProviderAttemptsRef,
     setIsAnalyzing: analysis.setIsAnalyzing,
-    setIsAnalyzeStopping: analysis.setIsAnalyzeStopping,
     setAnalysisProgress: analysis.setAnalysisProgress,
     setAnalysisActivity: analysis.setAnalysisActivity,
     setAnalysisError: analysis.setAnalysisError,
     saveProject: options.saveProject,
-    compactMemoryAndSave: compaction.compactMemoryAndSave,
     recordModelStats: options.recordModelStats,
     waitAgentRetry: analysis.waitAgentRetry,
     handleActiveAgentRetry,
   })
   const facts = useFactsAnalysis({
     project: options.project,
-    busy:
-      analysis.isAnalyzing ||
-      isWriting ||
-      compaction.isCompacting ||
-      formatting.isFormatting,
-    analyzeChapters: chapterAnalysis.analyzeChapters,
+    busy: analysis.isAnalyzing || isWriting || formatting.isFormatting,
+    analyzeFacts: chapterAnalysis.analyzeFacts,
+  })
+  const factExtraction = useFactExtraction({
+    project: options.project,
+    settings: options.settings,
+    workspaceSettings: options.workspaceSettings,
+    isAnalyzing: analysis.isAnalyzing,
+    busy: isWriting || formatting.isFormatting,
+    setIsAnalyzing: analysis.setIsAnalyzing,
+    setAnalysisProgress: analysis.setAnalysisProgress,
+    setAnalysisActivity: analysis.setAnalysisActivity,
+    recordModelStats: options.recordModelStats,
   })
 
-  const { analyzeRecentChaptersBeforeContinue } = chapterAnalysis
   return {
     ...analysis,
     ...chapterAnalysis,
-    ...compaction,
     ...formatting,
     hasAnalyzedChapters,
     isWriting,
     continueDraft,
     ...facts,
+    ...factExtraction,
   }
 }
 
 function dispatchActiveRetry({
   agentId,
   isWriting,
-  isCompacting,
   isAnalyzing,
   retryNow,
 }: {
   agentId: string
   isWriting: boolean
-  isCompacting: boolean
   isAnalyzing: boolean
   retryNow?: () => void
 }) {
@@ -171,14 +151,7 @@ function dispatchActiveRetry({
     }
     return true
   }
-  if (agentId === "memoryCompact") {
-    if (isCompacting) {
-      retryNow?.()
-      if (retryNow) toast("已开始重试记忆梳理 Agent")
-    }
-    return true
-  }
-  if (isCompacting || !isChapterAgentKey(agentId)) {
+  if (!isChapterAgentKey(agentId)) {
     return true
   }
   if (isAnalyzing) {

@@ -30,7 +30,6 @@ import {
 import { readAnalyzeStream } from "@/components/novel-workbench/chapter-analysis-stream"
 import {
   cleanChapterBatchError,
-  createChapterBatches,
   createChapterRun,
   getAnalyzeAttemptProviderIds,
   getAnalyzeAttemptProviderLabel,
@@ -41,10 +40,7 @@ import {
   type SavedFactData,
 } from "@/components/novel-workbench/chapter-analysis-utils"
 import { useChapterAgentRetry } from "@/components/novel-workbench/use-chapter-agent-retry"
-import {
-  collectMemoryHighlights,
-  isMemoryEmpty,
-} from "@/components/novel-workbench/memory-utils"
+import { collectMemoryHighlights } from "@/components/novel-workbench/memory-utils"
 import { createEmptyMemory, mergeMemory, type NovelProject } from "@/lib/novel"
 import { readResponseError } from "@/lib/response-lines"
 
@@ -80,126 +76,66 @@ export function useChapterAnalysisController(context: ChapterAnalysisContext) {
     recordModelStats: context.recordModelStats,
     setAnalysisActivity: context.setAnalysisActivity,
   })
-  const analyzeChapters = useCallback(
-    (
-      chapterIds?: string[],
-      chapterFact?: SavedFactData,
-      replaceMemory = false
-    ) => runAnalyzeChapters(context, chapterIds, chapterFact, replaceMemory),
-    [context]
-  )
-  const pauseAnalyze = useCallback(() => pauseAnalysis(context), [context])
-  const analyzeRecentChaptersBeforeContinue = useCallback(
-    (project: NovelProject) => analyzeRecentChapters(context, project),
+  const analyzeFacts = useCallback(
+    (chapterIds: string[], chapterFact: SavedFactData) =>
+      runFactsAnalysis(context, chapterIds, chapterFact),
     [context]
   )
 
   return {
-    analyzeChapters,
-    analyzeRecentChaptersBeforeContinue,
-    pauseAnalyze,
+    analyzeFacts,
     retryAgent,
   }
 }
 
-async function runAnalyzeChapters(
+async function runFactsAnalysis(
   context: ChapterAnalysisContext,
-  chapterIds?: string[],
-  chapterFact?: SavedFactData,
-  replaceMemory = false
+  chapterIds: string[],
+  chapterFact: SavedFactData
 ) {
   const project = context.project
   if (!project || context.isAnalyzing) {
     return
   }
-  if (replaceMemory && !isMemoryEmpty(project.memory)) {
-    toast.error("当前已有记忆，不能使用事实分析")
-    return
-  }
 
   const sourceChapters = project.chapters.slice(0, project.sourceChapterCount)
-  const selectedIds = new Set(chapterIds ?? [])
-  const pending =
-    selectedIds.size > 0
-      ? sourceChapters.filter((chapter) => selectedIds.has(chapter.id))
-      : sourceChapters.filter(
-          (chapter) => !project.memory.analyzedChapterIds.includes(chapter.id)
-        )
-  if (pending.length === 0) {
-    toast("没有待搜刮章节")
+  const selectedIds = new Set(chapterIds)
+  const chapters = sourceChapters.filter((chapter) =>
+    selectedIds.has(chapter.id)
+  )
+  if (chapters.length !== sourceChapters.length) {
+    toast.error("事实不完整，请先完成全部章节的事实提取")
     return
   }
 
-  startAnalysis(context, pending, chapterFact, replaceMemory)
-  let current = replaceMemory
-    ? { ...project, memory: createEmptyMemory() }
-    : project
-  let hasSkippedChapter = false
-  let successfulRunsSinceCompact = 0
-  let completedChapters = 0
-  const batchCount = Math.max(
-    1,
-    context.workspaceSettings.analyzeChapterBatchCount
-  )
-  const compactInterval = Math.max(
-    1,
-    context.workspaceSettings.memoryCompactChapterInterval
-  )
+  startAnalysis(context, chapters, chapterFact)
+  const current = { ...project, memory: createEmptyMemory() }
   const retryDelayMs =
     Math.max(1, context.workspaceSettings.analyzeRetryDelaySeconds) * 1000
-  const batches = chapterFact
-    ? [pending]
-    : createChapterBatches(pending, batchCount)
 
   try {
-    for (const batch of batches) {
-      const nextProject = await analyzeChapterBatchWithRetry(
-        context,
-        current,
-        batch,
-        completedChapters,
-        pending.length,
-        retryDelayMs
-      )
-      completedChapters += batch.length
-      context.setAnalysisProgress({
-        done: completedChapters,
-        total: pending.length,
-      })
-
-      if (nextProject) {
-        current = nextProject
-        successfulRunsSinceCompact += 1
-        if (!replaceMemory && successfulRunsSinceCompact >= compactInterval) {
-          current = await context.compactMemoryAndSave(current, "auto")
-          successfulRunsSinceCompact -= compactInterval
-        }
-      } else if (!context.shouldStopAnalyzeRef.current) {
-        hasSkippedChapter = true
-      }
-      if (context.shouldStopAnalyzeRef.current) {
-        context.setAnalysisActivity((activity) => ({
-          ...activity,
-          status: "stopping",
-        }))
-        toast("已暂停 AI 搜刮")
-        break
-      }
+    const saved = await analyzeChapterBatchWithRetry(
+      context,
+      current,
+      chapters,
+      0,
+      chapters.length,
+      retryDelayMs
+    )
+    if (!saved) {
+      throw new Error("事实分析失败，旧记忆已保留")
     }
-    if (!context.shouldStopAnalyzeRef.current) {
-      context.setAnalysisActivity((activity) => ({
-        ...activity,
-        status: "done",
-      }))
-      toast.success(
-        hasSkippedChapter ? "AI 搜刮完成，部分章节已跳过" : "AI 搜刮完成"
-      )
-    }
-  } catch {
+    context.setAnalysisProgress({
+      done: chapters.length,
+      total: chapters.length,
+    })
     context.setAnalysisActivity((activity) => ({
       ...activity,
       status: "done",
     }))
+    toast.success("已根据全部事实生成记忆")
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "事实分析失败")
   } finally {
     finishAnalysis(context)
   }
@@ -208,17 +144,14 @@ async function runAnalyzeChapters(
 function startAnalysis(
   context: ChapterAnalysisContext,
   chapters: NovelProject["chapters"],
-  chapterFact: SavedFactData | undefined,
-  replaceMemory: boolean
+  chapterFact: SavedFactData
 ) {
   context.setIsAnalyzing(true)
-  context.setIsAnalyzeStopping(false)
-  context.shouldStopAnalyzeRef.current = false
   context.setAnalysisProgress({ done: 0, total: chapters.length })
   context.setAnalysisError(null)
   context.analysisAgentsRef.current = []
   context.chapterFactRef.current = chapterFact
-  context.countCharacterAppearancesRef.current = replaceMemory || !chapterFact
+  context.countCharacterAppearancesRef.current = true
   context.agentRetryNowRef.current = {}
   context.agentProviderAttemptsRef.current = {}
   const now = Date.now()
@@ -233,7 +166,6 @@ function startAnalysis(
     runStats: createEmptyRunStats(),
     agents: [],
     chapters: chapters.map((chapter) => createChapterRun(chapter)),
-    compactions: [],
     lastHighlights: [],
     logName: "",
   })
@@ -241,8 +173,6 @@ function startAnalysis(
 
 function finishAnalysis(context: ChapterAnalysisContext) {
   context.setIsAnalyzing(false)
-  context.setIsAnalyzeStopping(false)
-  context.shouldStopAnalyzeRef.current = false
   context.agentRetryNowRef.current = {}
 }
 
@@ -254,9 +184,6 @@ async function analyzeChapterBatchWithRetry(
   total: number,
   retryDelayMs: number
 ) {
-  if (context.shouldStopAnalyzeRef.current) {
-    return null
-  }
   context.analysisAgentsRef.current = []
   context.chapterAgentResultsRef.current = {}
   context.agentRetryNowRef.current = {}
@@ -272,12 +199,9 @@ async function analyzeChapterBatchWithRetry(
       retryDelayMs
     )
   } catch (error) {
-    if (context.shouldStopAnalyzeRef.current) {
-      return null
-    }
     const chapterLabel = getChapterBatchLabel(chapters)
     const message = cleanChapterBatchError(
-      error instanceof Error ? error.message : "本批次搜刮失败，结果未保存",
+      error instanceof Error ? error.message : "事实分析失败，结果未保存",
       chapters
     )
     const saved = await retryFailedAgentsForChapterBatch(
@@ -286,7 +210,7 @@ async function analyzeChapterBatchWithRetry(
       chapters,
       retryDelayMs
     )
-    if (saved || context.shouldStopAnalyzeRef.current) {
+    if (saved) {
       return saved
     }
 
@@ -350,7 +274,7 @@ async function analyzeChapterBatchAndSave(
   context.analysisAgentsRef.current = []
   context.setAnalysisActivity((activity) => ({
     ...activity,
-    status: context.shouldStopAnalyzeRef.current ? "stopping" : "running",
+    status: "running",
     currentTitle: batchLabel,
     currentChapterIndex: chapters[0]?.index ?? 0,
     chapterStartedAt: startedAt,
@@ -370,13 +294,13 @@ async function analyzeChapterBatchAndSave(
       const message = await readResponseError(response)
       throw new Error(
         cleanChapterBatchError(
-          message || `${batchLabel} 搜刮失败，本批次结果未保存`,
+          message || `${batchLabel} 事实分析失败，结果未保存`,
           chapters
         )
       )
     }
     if (!response.body) {
-      throw new Error(`${batchLabel} 搜刮结果为空，本批次结果未保存`)
+      throw new Error(`${batchLabel} 分析结果为空，本批次结果未保存`)
     }
 
     const data = await readAnalyzeStream(
@@ -391,7 +315,7 @@ async function analyzeChapterBatchAndSave(
       Math.ceil(inputTokens / chapterAgentKeys.length)
     )
     if (data.mode !== "chapterAnalyze" || !data.memory) {
-      throw new Error(`${batchLabel} 搜刮结果异常，本批次结果未保存`)
+      throw new Error(`${batchLabel} 分析结果异常，本批次结果未保存`)
     }
 
     const outputTokens = estimateTokens(data)
@@ -419,7 +343,7 @@ async function analyzeChapterBatchAndSave(
       chapterIds,
       attemptId,
       "done",
-      "搜刮成功"
+      "记忆生成成功"
     )
     return saved
   } catch (error) {
@@ -428,7 +352,7 @@ async function analyzeChapterBatchAndSave(
         providerIds,
         "error",
         Date.now() - startedAt,
-        error instanceof Error ? error.message : "搜刮失败",
+        error instanceof Error ? error.message : "事实分析失败",
         { inputTokens }
       )
     }
@@ -437,95 +361,8 @@ async function analyzeChapterBatchAndSave(
       chapterIds,
       attemptId,
       "error",
-      error instanceof Error ? error.message : "搜刮失败"
+      error instanceof Error ? error.message : "事实分析失败"
     )
     throw error
   }
-}
-
-function pauseAnalysis(context: ChapterAnalysisContext) {
-  if (!context.isAnalyzing) {
-    return
-  }
-  const stopping = !context.shouldStopAnalyzeRef.current
-  context.shouldStopAnalyzeRef.current = stopping
-  if (stopping) {
-    Object.values(context.agentRetryNowRef.current).forEach((retryNow) =>
-      retryNow?.()
-    )
-  }
-  context.setIsAnalyzeStopping(stopping)
-  context.setAnalysisActivity((activity) => ({
-    ...activity,
-    status: stopping ? "stopping" : "running",
-  }))
-  toast(stopping ? "当前章节请求完成后暂停" : "已取消暂停，继续搜刮")
-}
-
-async function analyzeRecentChapters(
-  context: ChapterAnalysisContext,
-  current: NovelProject
-) {
-  if (!context.settings.autoAnalyzeRecentChapters) {
-    return current
-  }
-  const analyzedIds = new Set(current.memory.analyzedChapterIds)
-  const pending = current.chapters
-    .slice(-Math.max(1, context.workspaceSettings.recentChapterCount))
-    .filter((chapter) => !analyzedIds.has(chapter.id))
-  if (pending.length === 0) {
-    return current
-  }
-
-  startRecentAnalysis(context, pending)
-  const retryDelayMs =
-    Math.max(1, context.workspaceSettings.analyzeRetryDelaySeconds) * 1000
-  try {
-    const saved = await analyzeChapterBatchWithRetry(
-      context,
-      current,
-      pending,
-      0,
-      1,
-      retryDelayMs
-    )
-    if (!saved) {
-      throw new Error("最近章节搜刮失败，续写已停止")
-    }
-    context.setAnalysisProgress({ done: pending.length, total: pending.length })
-    toast.success("续写前最近章节搜刮完成")
-    return saved
-  } finally {
-    finishAnalysis(context)
-  }
-}
-
-function startRecentAnalysis(
-  context: ChapterAnalysisContext,
-  chapters: NovelProject["chapters"]
-) {
-  context.setIsAnalyzing(true)
-  context.setIsAnalyzeStopping(false)
-  context.shouldStopAnalyzeRef.current = false
-  context.setAnalysisProgress({ done: 0, total: chapters.length })
-  context.setAnalysisError(null)
-  context.analysisAgentsRef.current = []
-  context.agentRetryNowRef.current = {}
-  context.agentProviderAttemptsRef.current = {}
-  const now = Date.now()
-  context.setAnalysisActivity({
-    status: "running",
-    currentTitle: "续写前搜刮最近章节",
-    currentChapterIndex: chapters[0]?.index ?? 0,
-    startedAt: now,
-    chapterStartedAt: now,
-    inputTokens: 0,
-    outputTokens: 0,
-    runStats: createEmptyRunStats(),
-    agents: [],
-    chapters: chapters.map((chapter) => createChapterRun(chapter)),
-    compactions: [],
-    lastHighlights: [],
-    logName: "",
-  })
 }

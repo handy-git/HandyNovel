@@ -5,7 +5,6 @@ export type SceneKey =
   | "characterAnalyze"
   | "settingAnalyze"
   | "styleAnalyze"
-  | "memoryCompact"
   | "continuePlan"
   | "continueDraft"
   | "continueReview"
@@ -19,7 +18,6 @@ export const sceneKeys: SceneKey[] = [
   "characterAnalyze",
   "settingAnalyze",
   "styleAnalyze",
-  "memoryCompact",
   "continuePlan",
   "continueDraft",
   "continueReview",
@@ -40,8 +38,6 @@ export const defaultPrompts: Record<SceneKey, string> = {
     "只分析伏笔、金手指、世界观和续写约束。保留会影响后续剧情的规则、能力、势力、限制和未解悬念。",
   styleAnalyze:
     "只分析当前项目文本风格，例如叙事节奏、句式、语气、视角和描写习惯。不要提任何现实作者。",
-  memoryCompact:
-    "检查当前项目记忆状态。已有记忆和角色永久保留，不得新增、删除、合并、改写或压缩；只返回已有条目的状态变化，不限制任何分类的条数。",
   continuePlan:
     "先规划下一章关键节拍，不写正文。计划要承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
   continueDraft:
@@ -61,7 +57,6 @@ export const defaultTemperatures: Record<SceneKey, number> = {
   characterAnalyze: 0.2,
   settingAnalyze: 0.2,
   styleAnalyze: 0.3,
-  memoryCompact: 0.2,
   continuePlan: 0.35,
   continueDraft: 0.75,
   continueReview: 0.2,

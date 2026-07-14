@@ -98,7 +98,6 @@ export function isContinuationAgentKey(
 
 export function isRetryableAgentKey(value: string): value is RetryableAgentKey {
   return (
-    value === "memoryCompact" ||
     value === "formatCleanup" ||
     isChapterAgentKey(value) ||
     isContinuationAgentKey(value)

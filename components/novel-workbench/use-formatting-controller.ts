@@ -26,7 +26,6 @@ type FormattingControllerOptions = {
   providerId: string
   isAnalyzing: boolean
   isWriting: boolean
-  isCompacting: boolean
   analysisAgentsRef: { current: AnalysisAgentStatus[] }
   setProject: (project: NovelProject | null) => void
   saveProject: (
@@ -42,7 +41,6 @@ export function useFormattingController({
   providerId,
   isAnalyzing,
   isWriting,
-  isCompacting,
   analysisAgentsRef,
   setProject,
   saveProject,
@@ -81,13 +79,7 @@ export function useFormattingController({
 
   const formatSingleChapterById = useCallback(
     async (chapterId: string) => {
-      if (
-        !project ||
-        isFormatting ||
-        isAnalyzing ||
-        isWriting ||
-        isCompacting
-      ) {
+      if (!project || isFormatting || isAnalyzing || isWriting) {
         return
       }
 
@@ -147,7 +139,6 @@ export function useFormattingController({
     [
       analysisAgentsRef,
       isAnalyzing,
-      isCompacting,
       isFormatting,
       isWriting,
       project,
@@ -213,7 +204,6 @@ function createFormatActivity(): AnalysisActivity {
     runStats: createEmptyRunStats(),
     agents: [],
     chapters: [],
-    compactions: [],
     lastHighlights: [],
     logName: "",
   }

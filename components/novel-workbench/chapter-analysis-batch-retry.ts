@@ -54,7 +54,7 @@ export async function retryFailedAgentsForChapterBatch(
 ) {
   let latestData: AiResponse | null = null
 
-  while (!context.shouldStopAnalyzeRef.current) {
+  while (true) {
     const retryAgents = getRetriableAgentIds(context).filter((agentId) =>
       Boolean(getNextAgentRetryProviderId(context, agentId))
     )
@@ -64,7 +64,7 @@ export async function retryFailedAgentsForChapterBatch(
 
     const nextRetryAt = Date.now() + retryDelayMs
     const waiters = createRetryWaiters(context, retryAgents, nextRetryAt)
-    while (waiters.length > 0 && !context.shouldStopAnalyzeRef.current) {
+    while (waiters.length > 0) {
       const ready = await Promise.race(
         waiters.map((waiter) => waiter.ready.then(() => waiter))
       )
@@ -72,10 +72,6 @@ export async function retryFailedAgentsForChapterBatch(
       if (index >= 0) {
         waiters.splice(index, 1)
       }
-      if (context.shouldStopAnalyzeRef.current) {
-        break
-      }
-
       try {
         latestData = await retryChapterAgent(
           context,
@@ -104,7 +100,7 @@ export async function retrySingleAgentWithProviders(
 ) {
   let latestData: AiResponse | null = null
 
-  while (!context.shouldStopAnalyzeRef.current) {
+  while (true) {
     const providerId = getNextAgentRetryProviderId(context, agentId)
     if (!providerId) {
       break
@@ -113,10 +109,6 @@ export async function retrySingleAgentWithProviders(
     const nextRetryAt = Date.now() + retryDelayMs
     scheduleAgentRetry(context, agentId, providerId, nextRetryAt)
     await context.waitAgentRetry(agentId, nextRetryAt)
-    if (context.shouldStopAnalyzeRef.current) {
-      break
-    }
-
     try {
       latestData = await retryChapterAgent(
         context,
@@ -294,7 +286,7 @@ async function retryChapterAgent(
   context.analysisAgentsRef.current = agents
   context.setAnalysisActivity((activity) => ({
     ...activity,
-    status: context.shouldStopAnalyzeRef.current ? "stopping" : "running",
+    status: "running",
     chapterStartedAt: startedAt,
     inputTokens: activity.inputTokens + inputTokens,
     agents,

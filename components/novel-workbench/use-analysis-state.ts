@@ -17,7 +17,6 @@ import type {
 
 export function useAnalysisState() {
   const [isAnalyzing, setIsAnalyzing] = useState(false)
-  const [isAnalyzeStopping, setIsAnalyzeStopping] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState({
     done: 0,
     total: 0,
@@ -26,7 +25,6 @@ export function useAnalysisState() {
     createInitialActivity
   )
   const [analysisError, setAnalysisError] = useState<AnalysisError | null>(null)
-  const shouldStopAnalyzeRef = useRef(false)
   const agentRetryNowRef = useRef<
     Partial<Record<RetryableAgentKey, () => void>>
   >({})
@@ -63,15 +61,12 @@ export function useAnalysisState() {
   return {
     isAnalyzing,
     setIsAnalyzing,
-    isAnalyzeStopping,
-    setIsAnalyzeStopping,
     analysisProgress,
     setAnalysisProgress,
     analysisActivity,
     setAnalysisActivity,
     analysisError,
     setAnalysisError,
-    shouldStopAnalyzeRef,
     agentRetryNowRef,
     chapterAgentResultsRef,
     chapterFactRef,
@@ -94,7 +89,6 @@ function createInitialActivity(): AnalysisActivity {
     runStats: createEmptyRunStats(),
     agents: [],
     chapters: [],
-    compactions: [],
     lastHighlights: [],
     logName: "",
   }

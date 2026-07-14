@@ -143,12 +143,6 @@ export const projectPayloadSchema = z.object({
   currentDraft: draftSchema.optional(),
 })
 
-export const memoryCompactResponseSchema = z.object({
-  mode: z.literal("memoryCompact"),
-  memory: memorySchema,
-  note: z.string().optional(),
-})
-
 export const continueResponseSchema = z.object({
   mode: z.literal("continue"),
   draft: draftSchema,
@@ -160,7 +154,6 @@ type PromptCharacter = z.infer<typeof characterSchema>
 export type SavedChapterFact = z.infer<typeof savedChapterFactSchema>
 export type AiResponse =
   | { mode: "chapterAnalyze"; memory: Memory; note?: string }
-  | z.infer<typeof memoryCompactResponseSchema>
   | z.infer<typeof continueResponseSchema>
 
 export const fallbackMemory: Memory = {

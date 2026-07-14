@@ -1,5 +1,5 @@
 export type AnalysisActivity = {
-  status: "idle" | "running" | "stopping" | "done"
+  status: "idle" | "running" | "done"
   currentTitle: string
   currentChapterIndex: number
   startedAt: number
@@ -9,7 +9,6 @@ export type AnalysisActivity = {
   runStats: AnalysisRunStats
   agents: AnalysisAgentStatus[]
   chapters: AnalysisChapterRun[]
-  compactions: AnalysisCompactRun[]
   lastHighlights: string[]
   logName: string
 }
@@ -26,19 +25,6 @@ export type AnalysisChapterAttempt = {
   id: string
   providerIds: string[]
   providerLabel: string
-  status: "running" | "done" | "error"
-  startedAt: number
-  finishedAt: number
-  elapsedMs: number
-  message: string
-}
-
-export type AnalysisCompactRun = {
-  id: string
-  source: "auto" | "manual"
-  afterChapterIndex: number
-  afterChapterTitle: string
-  analyzedCount: number
   status: "running" | "done" | "error"
   startedAt: number
   finishedAt: number
@@ -73,7 +59,7 @@ export type ContinuationAgentKey =
   "continuePlan" | "continueDraft" | "continueReview" | "continueRevise"
 
 export type RetryableAgentKey =
-  ChapterAgentKey | ContinuationAgentKey | "memoryCompact" | "formatCleanup"
+  ChapterAgentKey | ContinuationAgentKey | "formatCleanup"
 
 export type AnalysisRunStats = {
   count: number

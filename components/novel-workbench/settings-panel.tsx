@@ -32,11 +32,9 @@ import {
 } from "@/components/ui/card"
 import {
   Field,
-  FieldContent,
   FieldDescription,
   FieldGroup,
   FieldLabel,
-  FieldTitle,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -48,7 +46,6 @@ import {
   SelectTrigger,
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Toggle } from "@/components/ui/toggle"
 import type {
   AiProvider,
   AppSettings,
@@ -147,7 +144,7 @@ function SettingsNav() {
     { value: "models", label: "模型", icon: BotIcon },
     { value: "scenes", label: "场景", icon: KeyRoundIcon },
     { value: "prompts", label: "提示词", icon: FileTextIcon },
-    { value: "analyze", label: "AI 搜刮", icon: BotIcon },
+    { value: "analyze", label: "事实处理", icon: BotIcon },
     { value: "writing", label: "续写", icon: SparklesIcon },
     { value: "webdav", label: "WebDAV", icon: RefreshCwIcon },
   ]
@@ -784,15 +781,24 @@ function AnalyzeSettings({
   onChange: (settings: AppSettings) => void
 }) {
   return (
-    <SettingsCard title="AI 搜刮参数">
+    <SettingsCard title="事实处理参数">
       <FieldGroup>
         <NumberField
-          id="settings-analyze-count"
-          label="每次自动搜刮章节数"
+          id="settings-fact-count"
+          label="每次提取章节数"
           min={1}
-          value={settings.analyzeChapterBatchCount}
-          onChange={(analyzeChapterBatchCount) =>
-            onChange({ ...settings, analyzeChapterBatchCount })
+          value={settings.factExtractChapterCount}
+          onChange={(factExtractChapterCount) =>
+            onChange({ ...settings, factExtractChapterCount })
+          }
+        />
+        <NumberField
+          id="settings-fact-concurrency"
+          label="并行提取 Agent 数"
+          min={1}
+          value={settings.factExtractConcurrency}
+          onChange={(factExtractConcurrency) =>
+            onChange({ ...settings, factExtractConcurrency })
           }
         />
         <NumberField
@@ -802,16 +808,6 @@ function AnalyzeSettings({
           value={settings.analyzeRetryDelaySeconds}
           onChange={(analyzeRetryDelaySeconds) =>
             onChange({ ...settings, analyzeRetryDelaySeconds })
-          }
-        />
-        <NumberField
-          id="settings-compact-interval"
-          label="自动梳理间隔"
-          description="按成功搜刮批次数计算，不按章节数计算。"
-          min={1}
-          value={settings.memoryCompactChapterInterval}
-          onChange={(memoryCompactChapterInterval) =>
-            onChange({ ...settings, memoryCompactChapterInterval })
           }
         />
       </FieldGroup>
@@ -845,34 +841,6 @@ function WritingSettings({
           value={settings.targetWords}
           onChange={(targetWords) => onChange({ ...settings, targetWords })}
         />
-        <NumberField
-          id="settings-continue-count"
-          label="续写章数"
-          min={1}
-          value={settings.continueChapterCount}
-          onChange={(continueChapterCount) =>
-            onChange({ ...settings, continueChapterCount })
-          }
-        />
-        <Field orientation="horizontal">
-          <FieldContent>
-            <FieldTitle>续写前搜刮最近章节</FieldTitle>
-            <FieldDescription>
-              最近章节会传给续写时，若尚未搜刮则先合并搜刮。
-            </FieldDescription>
-          </FieldContent>
-          <Toggle
-            pressed={settings.autoAnalyzeRecentChapters}
-            variant="outline"
-            size="sm"
-            aria-label="续写前搜刮最近章节"
-            onPressedChange={(autoAnalyzeRecentChapters) =>
-              onChange({ ...settings, autoAnalyzeRecentChapters })
-            }
-          >
-            {settings.autoAnalyzeRecentChapters ? "开启" : "关闭"}
-          </Toggle>
-        </Field>
       </FieldGroup>
     </SettingsCard>
   )

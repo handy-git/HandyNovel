@@ -12,9 +12,8 @@ const workspaceSettingsSchema = z.object({
   temperatures: sceneTemperatureRecordSchema().optional(),
   recentChapterCount: z.number(),
   targetWords: z.number(),
-  continueChapterCount: z.number(),
-  analyzeChapterBatchCount: z.number().optional(),
-  memoryCompactChapterInterval: z.number().optional(),
+  factExtractChapterCount: z.number(),
+  factExtractConcurrency: z.number(),
   analyzeRetryDelaySeconds: z.number().optional(),
   focusCharacterIds: z.array(z.string()).optional(),
   upload: z.object({
@@ -74,6 +73,8 @@ function sceneRecordSchema() {
 
 function sceneTemperatureRecordSchema() {
   return z.object(
-    Object.fromEntries(sceneKeys.map((scene) => [scene, z.number().min(0).max(2)]))
+    Object.fromEntries(
+      sceneKeys.map((scene) => [scene, z.number().min(0).max(2)])
+    )
   )
 }

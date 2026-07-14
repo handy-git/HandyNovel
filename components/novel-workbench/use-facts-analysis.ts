@@ -7,26 +7,23 @@ import {
   isSavedFactData,
   type SavedFactData,
 } from "@/components/novel-workbench/chapter-analysis-utils"
-import { isMemoryEmpty } from "@/components/novel-workbench/memory-utils"
 import type { NovelProject } from "@/lib/novel"
 
 export function useFactsAnalysis({
   project,
   busy,
-  analyzeChapters,
+  analyzeFacts,
 }: {
   project: NovelProject | null
   busy: boolean
-  analyzeChapters: (
-    chapterIds?: string[],
-    chapterFact?: SavedFactData,
-    replaceMemory?: boolean
+  analyzeFacts: (
+    chapterIds: string[],
+    chapterFact: SavedFactData
   ) => Promise<void>
 }) {
   const [isLoadingFactsAnalysis, setIsLoadingFactsAnalysis] = useState(false)
   const analyzeAllFacts = useCallback(async () => {
-    if (!project || !isMemoryEmpty(project.memory)) {
-      toast.error("仅无记忆项目可以使用事实分析")
+    if (!project) {
       return
     }
     if (busy) {
@@ -52,13 +49,13 @@ export function useFactsAnalysis({
       if (chapterIds.length !== factIds.size) {
         throw new Error("部分事实对应的章节已不存在")
       }
-      await analyzeChapters(chapterIds, { ...data.data, chapterIds }, true)
+      await analyzeFacts(chapterIds, { ...data.data, chapterIds })
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "事实分析失败")
     } finally {
       setIsLoadingFactsAnalysis(false)
     }
-  }, [analyzeChapters, busy, project])
+  }, [analyzeFacts, busy, project])
 
   return { isLoadingFactsAnalysis, analyzeAllFacts }
 }

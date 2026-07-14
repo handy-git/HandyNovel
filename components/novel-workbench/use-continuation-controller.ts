@@ -57,7 +57,6 @@ type ContinuationOptions = {
     settings?: WorkspaceSettings,
     showToast?: boolean
   ) => Promise<void>
-  prepareProject: (project: NovelProject) => Promise<NovelProject>
   waitAgentRetry: (
     agentId: RetryableAgentKey,
     nextRetryAt: number
@@ -128,8 +127,7 @@ export function useContinuationController(options: ContinuationOptions) {
       !options.project ||
       isWriting ||
       options.isAnalyzing ||
-      (!options.hasAnalyzedChapters &&
-        !options.settings.autoAnalyzeRecentChapters)
+      !options.hasAnalyzedChapters
     ) {
       return
     }
@@ -156,7 +154,7 @@ async function runContinuation(
     },
     false
   )
-  const total = Math.max(1, options.workspaceSettings.continueChapterCount)
+  const total = 1
   options.setAnalysisProgress({ done: 0, total })
   options.setAnalysisActivity(createContinuationActivity())
   let current = project
@@ -164,7 +162,6 @@ async function runContinuation(
 
   try {
     for (let index = 0; index < total; index += 1) {
-      current = await options.prepareProject(current)
       const written = await writeNextChapter(options, current, index + 1, total)
       current = await options.saveProject(written, false)
       options.setProject(current)
@@ -175,7 +172,7 @@ async function runContinuation(
       ...activity,
       status: "done",
     }))
-    toast.success(`已续写 ${total} 章`)
+    toast.success("已续写 1 章")
   } catch (error) {
     options.setAnalysisActivity((activity) => ({
       ...activity,
@@ -781,7 +778,6 @@ function createContinuationActivity(): AnalysisActivity {
     runStats: createEmptyRunStats(),
     agents: [],
     chapters: [],
-    compactions: [],
     lastHighlights: [],
     logName: "",
   }

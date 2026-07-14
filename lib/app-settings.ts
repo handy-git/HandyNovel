@@ -40,10 +40,8 @@ export type AppSettings = {
   prompts: Record<SceneKey, string>
   recentChapterCount: number
   targetWords: number
-  continueChapterCount: number
-  autoAnalyzeRecentChapters: boolean
-  analyzeChapterBatchCount: number
-  memoryCompactChapterInterval: number
+  factExtractChapterCount: number
+  factExtractConcurrency: number
   analyzeRetryDelaySeconds: number
   webdav: WebDAVConfig
   webdavSync: WebDAVSyncState
@@ -55,9 +53,8 @@ export type WorkspaceSettings = {
   temperatures: Record<SceneKey, number>
   recentChapterCount: number
   targetWords: number
-  continueChapterCount: number
-  analyzeChapterBatchCount: number
-  memoryCompactChapterInterval: number
+  factExtractChapterCount: number
+  factExtractConcurrency: number
   analyzeRetryDelaySeconds: number
   focusCharacterIds: string[]
   upload: UploadSettings
@@ -122,6 +119,9 @@ export async function getProviderForScene(scene: SceneKey) {
 
 function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
   const fallback = defaultSettings()
+  const legacy = settings as Partial<AppSettings> & {
+    analyzeChapterBatchCount?: number
+  }
   const providers =
     settings.providers && settings.providers.length > 0
       ? settings.providers.map((provider) => ({
@@ -150,21 +150,16 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
       settings.targetWords && settings.targetWords > 0
         ? settings.targetWords
         : fallback.targetWords,
-    continueChapterCount:
-      settings.continueChapterCount && settings.continueChapterCount > 0
-        ? settings.continueChapterCount
-        : fallback.continueChapterCount,
-    autoAnalyzeRecentChapters:
-      settings.autoAnalyzeRecentChapters ?? fallback.autoAnalyzeRecentChapters,
-    analyzeChapterBatchCount:
-      settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
-        ? settings.analyzeChapterBatchCount
-        : fallback.analyzeChapterBatchCount,
-    memoryCompactChapterInterval:
-      settings.memoryCompactChapterInterval &&
-      settings.memoryCompactChapterInterval > 0
-        ? settings.memoryCompactChapterInterval
-        : fallback.memoryCompactChapterInterval,
+    factExtractChapterCount:
+      settings.factExtractChapterCount && settings.factExtractChapterCount > 0
+        ? settings.factExtractChapterCount
+        : legacy.analyzeChapterBatchCount && legacy.analyzeChapterBatchCount > 0
+          ? legacy.analyzeChapterBatchCount
+          : fallback.factExtractChapterCount,
+    factExtractConcurrency:
+      settings.factExtractConcurrency && settings.factExtractConcurrency > 0
+        ? settings.factExtractConcurrency
+        : fallback.factExtractConcurrency,
     analyzeRetryDelaySeconds:
       settings.analyzeRetryDelaySeconds && settings.analyzeRetryDelaySeconds > 0
         ? settings.analyzeRetryDelaySeconds
@@ -207,7 +202,6 @@ function defaultSettings(): AppSettings {
       characterAnalyze: "默认模型",
       settingAnalyze: "默认模型",
       styleAnalyze: "默认模型",
-      memoryCompact: "默认模型",
       continuePlan: "默认模型",
       continueDraft: "默认模型",
       continueReview: "默认模型",
@@ -217,10 +211,8 @@ function defaultSettings(): AppSettings {
     prompts: defaultPrompts,
     recentChapterCount: 3,
     targetWords: 3000,
-    continueChapterCount: 1,
-    autoAnalyzeRecentChapters: true,
-    analyzeChapterBatchCount: 10,
-    memoryCompactChapterInterval: 10,
+    factExtractChapterCount: 50,
+    factExtractConcurrency: 3,
     analyzeRetryDelaySeconds: 10,
     webdav: {
       enabled: true,
@@ -240,6 +232,9 @@ export function normalizeWorkspaceSettings(
   settings: Partial<WorkspaceSettings>,
   fallback: AppSettings
 ): WorkspaceSettings {
+  const legacy = settings as Partial<WorkspaceSettings> & {
+    analyzeChapterBatchCount?: number
+  }
   return {
     prompts: normalizePrompts(settings.prompts, fallback.prompts),
     temperatures: normalizeTemperatures(settings.temperatures),
@@ -251,19 +246,16 @@ export function normalizeWorkspaceSettings(
       settings.targetWords && settings.targetWords > 0
         ? settings.targetWords
         : fallback.targetWords,
-    continueChapterCount:
-      settings.continueChapterCount && settings.continueChapterCount > 0
-        ? settings.continueChapterCount
-        : fallback.continueChapterCount,
-    analyzeChapterBatchCount:
-      settings.analyzeChapterBatchCount && settings.analyzeChapterBatchCount > 0
-        ? settings.analyzeChapterBatchCount
-        : fallback.analyzeChapterBatchCount,
-    memoryCompactChapterInterval:
-      settings.memoryCompactChapterInterval &&
-      settings.memoryCompactChapterInterval > 0
-        ? settings.memoryCompactChapterInterval
-        : fallback.memoryCompactChapterInterval,
+    factExtractChapterCount:
+      settings.factExtractChapterCount && settings.factExtractChapterCount > 0
+        ? settings.factExtractChapterCount
+        : legacy.analyzeChapterBatchCount && legacy.analyzeChapterBatchCount > 0
+          ? legacy.analyzeChapterBatchCount
+          : fallback.factExtractChapterCount,
+    factExtractConcurrency:
+      settings.factExtractConcurrency && settings.factExtractConcurrency > 0
+        ? settings.factExtractConcurrency
+        : fallback.factExtractConcurrency,
     analyzeRetryDelaySeconds:
       settings.analyzeRetryDelaySeconds && settings.analyzeRetryDelaySeconds > 0
         ? settings.analyzeRetryDelaySeconds
@@ -294,18 +286,11 @@ export function getWorkspaceSettingsOverrides(
   if (settings.targetWords !== fallback.targetWords) {
     overrides.targetWords = settings.targetWords
   }
-  if (settings.continueChapterCount !== fallback.continueChapterCount) {
-    overrides.continueChapterCount = settings.continueChapterCount
+  if (settings.factExtractChapterCount !== fallback.factExtractChapterCount) {
+    overrides.factExtractChapterCount = settings.factExtractChapterCount
   }
-  if (settings.analyzeChapterBatchCount !== fallback.analyzeChapterBatchCount) {
-    overrides.analyzeChapterBatchCount = settings.analyzeChapterBatchCount
-  }
-  if (
-    settings.memoryCompactChapterInterval !==
-    fallback.memoryCompactChapterInterval
-  ) {
-    overrides.memoryCompactChapterInterval =
-      settings.memoryCompactChapterInterval
+  if (settings.factExtractConcurrency !== fallback.factExtractConcurrency) {
+    overrides.factExtractConcurrency = settings.factExtractConcurrency
   }
   if (settings.analyzeRetryDelaySeconds !== fallback.analyzeRetryDelaySeconds) {
     overrides.analyzeRetryDelaySeconds = settings.analyzeRetryDelaySeconds
@@ -349,23 +334,11 @@ function getAppSettingsOverrides(settings: AppSettings) {
   if (settings.targetWords !== fallback.targetWords) {
     overrides.targetWords = settings.targetWords
   }
-  if (settings.continueChapterCount !== fallback.continueChapterCount) {
-    overrides.continueChapterCount = settings.continueChapterCount
+  if (settings.factExtractChapterCount !== fallback.factExtractChapterCount) {
+    overrides.factExtractChapterCount = settings.factExtractChapterCount
   }
-  if (
-    settings.autoAnalyzeRecentChapters !== fallback.autoAnalyzeRecentChapters
-  ) {
-    overrides.autoAnalyzeRecentChapters = settings.autoAnalyzeRecentChapters
-  }
-  if (settings.analyzeChapterBatchCount !== fallback.analyzeChapterBatchCount) {
-    overrides.analyzeChapterBatchCount = settings.analyzeChapterBatchCount
-  }
-  if (
-    settings.memoryCompactChapterInterval !==
-    fallback.memoryCompactChapterInterval
-  ) {
-    overrides.memoryCompactChapterInterval =
-      settings.memoryCompactChapterInterval
+  if (settings.factExtractConcurrency !== fallback.factExtractConcurrency) {
+    overrides.factExtractConcurrency = settings.factExtractConcurrency
   }
   if (settings.analyzeRetryDelaySeconds !== fallback.analyzeRetryDelaySeconds) {
     overrides.analyzeRetryDelaySeconds = settings.analyzeRetryDelaySeconds

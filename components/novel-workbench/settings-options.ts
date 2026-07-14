@@ -11,7 +11,6 @@ export const sceneOptions: Array<{
   ["characterAnalyze", "角色 Agent", "处理角色身份、关系、能力和状态。"],
   ["settingAnalyze", "设定 Agent", "处理伏笔、金手指、世界观和约束。"],
   ["styleAnalyze", "风格 Agent", "处理文本风格、叙事节奏和表达习惯。"],
-  ["memoryCompact", "记忆梳理 Agent", "处理手动或自动记忆梳理。"],
   ["continuePlan", "章节规划 Agent", "处理下一章关键节拍规划。"],
   ["continueDraft", "正文续写 Agent", "处理下一章正文生成。"],
   ["continueReview", "续写自检 Agent", "检查正文承接、设定和计划一致性。"],

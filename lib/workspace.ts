@@ -2,6 +2,7 @@ import path from "node:path"
 
 import fs from "fs-extra"
 
+import { createChapterFactHash, factExtractorVersion } from "@/lib/ai/fact-hash"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import {
   buildExportText,
@@ -621,78 +622,106 @@ export async function listFactFiles(): Promise<FileEntry[]> {
   return files.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export async function readMergedChapterFacts() {
-  type StoredFact = {
-    chapterIds?: string[]
-    chapterRange?: {
-      startIndex?: number
-      endIndex?: number
-      startTitle?: string
-      endTitle?: string
-    }
-    sourceHash?: string
-    extractorVersion?: number
-    fact?: Record<string, unknown>
+type FactChapter = NovelProject["chapters"][number]
+
+type StoredFact = {
+  chapterIds?: string[]
+  chapterRange?: {
+    startIndex?: number
+    endIndex?: number
+    startTitle?: string
+    endTitle?: string
+  }
+  sourceHash?: string
+  extractorVersion?: number
+  fact?: Record<string, unknown>
+}
+
+export async function getValidFactChapterIds(chapters: FactChapter[]) {
+  const facts = indexSingleChapterFacts(await readStoredFacts())
+
+  return chapters
+    .filter((chapter) => isCurrentFact(facts.get(chapter.id), chapter))
+    .map((chapter) => chapter.id)
+}
+
+export async function readMergedChapterFacts(chapters: FactChapter[]) {
+  const facts = indexSingleChapterFacts(await readStoredFacts())
+  const validFacts = chapters.flatMap((chapter) => {
+    const fact = facts.get(chapter.id)
+    return isCurrentFact(fact, chapter) ? [fact] : []
+  })
+  if (validFacts.length !== chapters.length) {
+    throw new Error(
+      `还有 ${chapters.length - validFacts.length} 章没有有效事实，请先完成事实提取`
+    )
   }
 
-  const root = await getWorkspaceRoot()
-  const factDir = path.join(root, "事实")
-  if (!(await fs.pathExists(factDir))) {
-    throw new Error("没有可分析的事实文件")
-  }
-
-  const fileNames = (await fs.readdir(factDir))
-    .filter((file) => file.endsWith(".json"))
-    .sort()
-  if (fileNames.length === 0) {
-    throw new Error("没有可分析的事实文件")
-  }
-  const facts = (
-    await Promise.all(
-      fileNames.map(async (fileName) => {
-        try {
-          return (await fs.readJson(path.join(factDir, fileName))) as StoredFact
-        } catch {
-          return null
-        }
-      })
-    )
-  )
-    .filter((item): item is StoredFact =>
-      Boolean(item?.chapterIds?.length && item.chapterRange && item.fact)
-    )
-    .sort(
-      (a, b) =>
-        (a.chapterRange?.startIndex ?? 0) - (b.chapterRange?.startIndex ?? 0)
-    )
-  if (facts.length !== fileNames.length) {
-    throw new Error("部分事实文件损坏或结构不完整")
-  }
-
-  const first = facts[0]
-  const last = facts.at(-1)!
+  const first = validFacts[0]
+  const last = validFacts.at(-1)!
   return {
-    chapterIds: Array.from(
-      new Set(facts.flatMap((item) => item.chapterIds ?? []))
-    ),
+    chapterIds: chapters.map((chapter) => chapter.id),
     chapterRange: {
       startIndex: first.chapterRange?.startIndex ?? 0,
       endIndex: last.chapterRange?.endIndex ?? 0,
       startTitle: first.chapterRange?.startTitle ?? "",
       endTitle: last.chapterRange?.endTitle ?? "",
     },
-    sourceHash: `merged-${facts.length}-${first.sourceHash ?? "start"}-${last.sourceHash ?? "end"}`,
+    sourceHash: `merged-${validFacts.length}-${first.sourceHash ?? "start"}-${last.sourceHash ?? "end"}`,
     extractorVersion: Math.max(
-      ...facts.map((item) => item.extractorVersion ?? 1)
+      ...validFacts.map((item) => item.extractorVersion ?? 1)
     ),
     fact: {
-      batches: facts.map((item) => ({
+      batches: validFacts.map((item) => ({
         chapterIds: item.chapterIds,
         chapterRange: item.chapterRange,
         fact: item.fact,
       })),
     },
   }
+}
+
+function indexSingleChapterFacts(facts: StoredFact[]) {
+  return new Map(
+    facts.flatMap((fact) =>
+      fact.chapterIds?.length === 1 ? [[fact.chapterIds[0], fact] as const] : []
+    )
+  )
+}
+
+function isCurrentFact(
+  fact: StoredFact | undefined,
+  chapter: FactChapter
+): fact is StoredFact {
+  return (
+    fact?.sourceHash === createChapterFactHash([chapter]) &&
+    fact.extractorVersion === factExtractorVersion
+  )
+}
+
+async function readStoredFacts(): Promise<StoredFact[]> {
+  const root = await getWorkspaceRoot()
+  const factDir = path.join(root, "事实")
+  if (!(await fs.pathExists(factDir))) {
+    return []
+  }
+
+  const files = (await fs.readdir(factDir))
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+  const facts = await Promise.all(
+    files.map(async (file) => {
+      try {
+        return (await fs.readJson(path.join(factDir, file))) as StoredFact
+      } catch {
+        return null
+      }
+    })
+  )
+
+  return facts.filter((fact): fact is StoredFact =>
+    Boolean(fact?.chapterIds?.length && fact.chapterRange && fact.fact)
+  )
 }
 
 export async function readJsonFile(filePath: string): Promise<unknown> {

@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto"
-
 import { z } from "zod"
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions"
 
 import { mergeMemory } from "@/lib/novel"
+import { createChapterFactHash, factExtractorVersion } from "@/lib/ai/fact-hash"
 import {
   getAppSettings,
   getProviderForScene,
@@ -57,7 +56,6 @@ type ChapterAgentKey = (typeof chapterAgentKeys)[number]
 // 事实抽取Agent常量
 const factExtractAgentId = "factExtract"
 const factExtractAgentLabel = "事实抽取 Agent"
-const factExtractorVersion = 2
 
 // 各Agent的响应Schema定义
 const plotAgentResponseSchema = z.object({
@@ -245,6 +243,29 @@ export async function callChapterAnalyze(
 }
 
 /**
+ * 抽取单批章节事实，不执行长期记忆分析 Agent。
+ */
+export async function callFactExtract(
+  project: ProjectPayload | undefined,
+  providerOverrideId?: string
+) {
+  const settings = await getWorkspaceSettings()
+  const { fact, providerId, request } = await getOrCreateChapterFact(
+    project,
+    settings.prompts,
+    providerOverrideId,
+    settings.temperatures?.factExtract
+  )
+
+  return {
+    mode: "factExtract" as const,
+    chapterFact: fact,
+    providerId,
+    cached: request === null,
+  }
+}
+
+/**
  * 流式章节分析
  * 使用NDJSON格式流式返回分析进度和结果
  * 流程：事实抽取 → 5个分析Agent并行执行
@@ -277,7 +298,7 @@ export async function streamChapterAnalyze(
         emitter.error(
           error instanceof Error
             ? error.message
-            : "AI 搜刮失败，本批次结果未保存"
+            : "事实分析失败，本批次结果未保存"
         )
       } finally {
         controller.close()
@@ -645,7 +666,11 @@ async function getOrCreateChapterFact(
   prompts: Record<SceneKey, string>,
   providerOverrideId?: string,
   temperature?: number
-): Promise<{ fact: SavedChapterFact; request: unknown }> {
+): Promise<{
+  fact: SavedChapterFact
+  request: unknown
+  providerId?: string
+}> {
   const chapters = getProjectChapters(project)
   const sourceHash = createChapterFactHash(chapters)
   const cached = (await findChapterFactByHash(
@@ -656,7 +681,12 @@ async function getOrCreateChapterFact(
     cached?.sourceHash === sourceHash &&
     cached.extractorVersion === factExtractorVersion
   ) {
-    return { fact: cached, request: null }
+    return {
+      fact: cached,
+      request: null,
+      providerId: (cached as SavedChapterFact & { providerId?: string })
+        .providerId,
+    }
   }
 
   // 获取可用的 provider列表
@@ -729,11 +759,16 @@ async function getOrCreateChapterFact(
           endTitle: last?.title ?? "",
         },
         extractorVersion: factExtractorVersion,
+        providerId: provider.id,
         fact,
         createdAt: new Date().toISOString(),
       })
 
-      return { fact: saved as SavedChapterFact, request: body }
+      return {
+        fact: saved as SavedChapterFact,
+        request: body,
+        providerId: provider.id,
+      }
     } catch (error) {
       lastError = error instanceof Error ? error : new Error("事实抽取失败")
       // 继续尝试下一个 provider
@@ -741,21 +776,4 @@ async function getOrCreateChapterFact(
   }
 
   throw lastError ?? new Error("所有事实抽取模型均失败")
-}
-
-function createChapterFactHash(
-  chapters: ReturnType<typeof getProjectChapters>
-) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify(
-        chapters.map((chapter) => ({
-          id: chapter.id,
-          index: chapter.index,
-          title: chapter.title,
-          content: chapter.content,
-        }))
-      )
-    )
-    .digest("hex")
 }

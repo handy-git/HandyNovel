@@ -37,7 +37,7 @@ export function QuickSettingsNav({
   onChange: (panel: Exclude<QuickSettingsPanel, "">) => void
 }) {
   const items = [
-    ["analyze", "搜刮设置"],
+    ["analyze", "事实设置"],
     ["writing", "续写设置"],
     ["prompt", "提示词设置"],
     ["upload", "上传设置"],
@@ -103,15 +103,24 @@ function AnalyzeQuickSettings({
   onChange: (settings: WorkspaceSettings) => void
 }) {
   return (
-    <SettingsCard title="AI 搜刮设置">
+    <SettingsCard title="事实提取设置">
       <FieldGroup>
         <NumberField
-          id="ai-project-analyze-count"
-          label="每次自动搜刮章节数"
+          id="ai-project-fact-count"
+          label="每次提取章节数"
           min={1}
-          value={settings.analyzeChapterBatchCount}
-          onChange={(analyzeChapterBatchCount) =>
-            onChange({ ...settings, analyzeChapterBatchCount })
+          value={settings.factExtractChapterCount}
+          onChange={(factExtractChapterCount) =>
+            onChange({ ...settings, factExtractChapterCount })
+          }
+        />
+        <NumberField
+          id="ai-project-fact-concurrency"
+          label="并行提取 Agent 数"
+          min={1}
+          value={settings.factExtractConcurrency}
+          onChange={(factExtractConcurrency) =>
+            onChange({ ...settings, factExtractConcurrency })
           }
         />
         <NumberField
@@ -121,16 +130,6 @@ function AnalyzeQuickSettings({
           value={settings.analyzeRetryDelaySeconds}
           onChange={(analyzeRetryDelaySeconds) =>
             onChange({ ...settings, analyzeRetryDelaySeconds })
-          }
-        />
-        <NumberField
-          id="ai-project-compact-interval"
-          label="自动梳理间隔"
-          description="按成功搜刮批次数计算，不按章节数计算。"
-          min={1}
-          value={settings.memoryCompactChapterInterval}
-          onChange={(memoryCompactChapterInterval) =>
-            onChange({ ...settings, memoryCompactChapterInterval })
           }
         />
       </FieldGroup>
@@ -174,15 +173,6 @@ function WritingQuickSettings({
           min={200}
           value={settings.targetWords}
           onChange={(targetWords) => onChange({ ...settings, targetWords })}
-        />
-        <NumberField
-          id="ai-project-count"
-          label="续写章数"
-          min={1}
-          value={settings.continueChapterCount}
-          onChange={(continueChapterCount) =>
-            onChange({ ...settings, continueChapterCount })
-          }
         />
         <Field>
           <FieldTitle>重点出场角色</FieldTitle>

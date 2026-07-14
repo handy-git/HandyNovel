@@ -118,7 +118,7 @@ export async function readAnalyzeStream(
 
   if (!finalData) {
     throw new Error(
-      `${getChapterBatchLabel(chapters)} 搜刮结果为空，本批次结果未保存`
+      `${getChapterBatchLabel(chapters)} 分析结果为空，本批次结果未保存`
     )
   }
   return finalData
@@ -334,7 +334,7 @@ async function handleStreamError(
   )
   throw new Error(
     cleanChapterBatchError(
-      event.error || "本批次搜刮失败，结果未保存",
+      event.error || "本批次分析失败，结果未保存",
       chapters
     )
   )

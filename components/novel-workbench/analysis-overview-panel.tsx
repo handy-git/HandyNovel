@@ -152,7 +152,7 @@ function ModelsTab({
         <EmptyHeader>
           <EmptyTitle>暂无模型数据</EmptyTitle>
           <EmptyDescription>
-            运行 AI 搜刮、重试或梳理后，这里会显示长期模型表现。
+            运行事实提取、记忆生成或续写后，这里会显示长期模型表现。
           </EmptyDescription>
         </EmptyHeader>
       </Empty>

@@ -26,7 +26,7 @@ export type SavedFactData = {
 }
 
 export type AiResponse = {
-  mode: "chapterAnalyze" | "continue" | "memoryCompact"
+  mode: "chapterAnalyze" | "continue"
   memory?: Memory
   draft?: { title: string; content: string }
   note?: string
@@ -145,7 +145,7 @@ export function parseAnalyzeEvent(line: string) {
   try {
     return JSON.parse(line) as AnalyzeStreamEvent
   } catch {
-    throw new Error(`AI 搜刮流式返回非 JSON：${line.slice(0, 120)}`)
+    throw new Error(`事实分析流式返回非 JSON：${line.slice(0, 120)}`)
   }
 }
 

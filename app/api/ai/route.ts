@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { z } from "zod"
 
 import {
+  callFactExtract,
   callChapterAnalyze,
   chapterAgentKeys,
   streamChapterAnalyze,
@@ -11,7 +12,6 @@ import {
   streamContinuation,
 } from "@/lib/ai/agents/continuation"
 import { streamFormatCleanup } from "@/lib/ai/agents/format-cleanup"
-import { callMemoryCompact } from "@/lib/ai/agents/memory-compact"
 import {
   mockContinue,
   projectPayloadSchema,
@@ -21,7 +21,7 @@ import {
 import { appendAnalyzeLog } from "@/lib/workspace"
 
 const requestSchema = z.object({
-  mode: z.enum(["analyze", "chapterAnalyze", "continue", "memoryCompact", "formatCleanup"]),
+  mode: z.enum(["factExtract", "chapterAnalyze", "continue", "formatCleanup"]),
   project: projectPayloadSchema.optional(),
   stream: z.boolean().optional(),
   agents: z.array(z.enum(chapterAgentKeys)).optional(),
@@ -29,19 +29,25 @@ const requestSchema = z.object({
   chapterFact: savedChapterFactSchema.optional(),
   countCharacterAppearances: z.boolean().optional(),
   providerOverrideId: z.string().optional(),
-  chapter: z.object({
-    id: z.string(),
-    title: z.string(),
-    content: z.string(),
-  }).optional(),
-  existingResults: z.object({
-    plan: z.unknown().optional(),
-    draft: z.object({
+  chapter: z
+    .object({
+      id: z.string(),
       title: z.string(),
       content: z.string(),
-    }).optional(),
-    review: z.unknown().optional(),
-  }).optional(),
+    })
+    .optional(),
+  existingResults: z
+    .object({
+      plan: z.unknown().optional(),
+      draft: z
+        .object({
+          title: z.string(),
+          content: z.string(),
+        })
+        .optional(),
+      review: z.unknown().optional(),
+    })
+    .optional(),
 })
 
 export async function POST(request: Request) {
@@ -52,8 +58,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 })
   }
 
-  const mode =
-    parsed.data.mode === "analyze" ? "chapterAnalyze" : parsed.data.mode
+  const mode = parsed.data.mode
   const { project } = parsed.data
 
   if (mode === "formatCleanup" && parsed.data.chapter) {
@@ -64,7 +69,29 @@ export async function POST(request: Request) {
   }
 
   if (mode === "continue" && parsed.data.stream) {
-    return streamContinuation(project, parsed.data.providerOverrideId, parsed.data.existingResults as { plan?: { titleHint: string; goal: string; opening: string; keyBeats: string[]; characterMoves: string[]; continuityNotes: string[]; foreshadows: string[]; avoid: string[] }; draft?: { title: string; content: string }; review?: { pass: boolean; severity: "low" | "medium" | "high"; issues: string[]; revisionAdvice: string } })
+    return streamContinuation(
+      project,
+      parsed.data.providerOverrideId,
+      parsed.data.existingResults as {
+        plan?: {
+          titleHint: string
+          goal: string
+          opening: string
+          keyBeats: string[]
+          characterMoves: string[]
+          continuityNotes: string[]
+          foreshadows: string[]
+          avoid: string[]
+        }
+        draft?: { title: string; content: string }
+        review?: {
+          pass: boolean
+          severity: "low" | "medium" | "high"
+          issues: string[]
+          revisionAdvice: string
+        }
+      }
+    )
   }
 
   if (mode === "chapterAnalyze" && parsed.data.stream) {
@@ -76,6 +103,21 @@ export async function POST(request: Request) {
       parsed.data.chapterFact,
       parsed.data.countCharacterAppearances
     )
+  }
+
+  if (mode === "factExtract") {
+    try {
+      return NextResponse.json(
+        await callFactExtract(project, parsed.data.providerOverrideId)
+      )
+    } catch (error) {
+      return NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : "事实提取失败",
+        },
+        { status: 502 }
+      )
+    }
   }
 
   let data: AiResponse
@@ -90,8 +132,6 @@ export async function POST(request: Request) {
         parsed.data.chapterFact,
         parsed.data.countCharacterAppearances
       )
-    } else if (mode === "memoryCompact") {
-      data = await callMemoryCompact(project, parsed.data.providerOverrideId)
     } else {
       data = await callContinuation(project, parsed.data.providerOverrideId)
     }
@@ -99,7 +139,7 @@ export async function POST(request: Request) {
     const message =
       error instanceof Error ? error.message : "AI 调用失败，请检查模型配置"
 
-    if (mode === "chapterAnalyze" || mode === "memoryCompact") {
+    if (mode === "chapterAnalyze") {
       return NextResponse.json({ error: message }, { status: 502 })
     }
 

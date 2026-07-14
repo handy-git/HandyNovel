@@ -161,7 +161,7 @@ function MemoryList({
             <FileTextIcon />
           </EmptyMedia>
           <EmptyTitle>暂无内容</EmptyTitle>
-          <EmptyDescription>运行 AI 搜刮后会自动沉淀到这里。</EmptyDescription>
+          <EmptyDescription>生成记忆后会自动沉淀到这里。</EmptyDescription>
         </EmptyHeader>
       </Empty>
     )
@@ -319,7 +319,7 @@ export function CharacterPanel({
               <UserIcon />
             </EmptyMedia>
             <EmptyTitle>暂无角色</EmptyTitle>
-            <EmptyDescription>运行 AI 搜刮后会生成角色卡片。</EmptyDescription>
+            <EmptyDescription>生成记忆后会创建角色卡片。</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (

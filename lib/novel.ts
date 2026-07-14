@@ -57,7 +57,7 @@ export type MemoryItem = {
 type MemoryItemInput =
   string | (Partial<Omit<MemoryItem, "text">> & { text: string })
 
-/** 项目记忆结构 - 存储AI搜刮后的结构化信息 */
+/** 项目记忆结构 - 存储事实分析后的结构化信息 */
 export type Memory = {
   summary: string
   outline: MemoryItem[]
