@@ -1,5 +1,5 @@
 /** 章节数据结构 */
-export type Chapter = {
+type Chapter = {
   id: string
   index: number
   title: string
@@ -19,7 +19,7 @@ export const characterRoles = [
   "龙套",
 ] as const
 
-export type CharacterRole = (typeof characterRoles)[number]
+type CharacterRole = (typeof characterRoles)[number]
 
 /** 角色档案 */
 export type CharacterProfile = {
@@ -54,7 +54,7 @@ export type MemoryItem = {
   importance: number
 }
 
-export type MemoryItemInput =
+type MemoryItemInput =
   string | (Partial<Omit<MemoryItem, "text">> & { text: string })
 
 /** 项目记忆结构 - 存储AI搜刮后的结构化信息 */
@@ -71,7 +71,7 @@ export type Memory = {
   analyzedChapterIds: string[]
 }
 
-export type MemoryInput = Partial<
+type MemoryInput = Partial<
   Omit<
     Memory,
     | "outline"
@@ -125,7 +125,7 @@ const titlePattern =
  * 将TXT文本按章节标题分割
  * 如果没有识别到章节标题，则按5000字分割
  */
-export function splitNovel(text: string): Chapter[] {
+function splitNovel(text: string): Chapter[] {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim()
   if (!normalized) {
     return []
@@ -260,13 +260,6 @@ export function buildContinuation(
     ].join("\n")
 
   return { title, content }
-}
-
-/** 获取当前激活的章节 */
-export function getActiveChapter(project: NovelProject) {
-  return project.chapters.find(
-    (chapter) => chapter.id === project.activeChapterId
-  )
 }
 
 /**
@@ -537,9 +530,7 @@ function mergeCharacters(
     }
   }
 
-  return [...map.values()].sort(
-    (a, b) => b.appearanceCount - a.appearanceCount
-  )
+  return [...map.values()].sort((a, b) => b.appearanceCount - a.appearanceCount)
 }
 
 function mergeList(base: string[], incoming: string[]) {
@@ -661,7 +652,7 @@ function countWords(text: string) {
   return text.replace(/\s/g, "").length
 }
 
-export function getNextChapterTitle(chapters: Chapter[]) {
+function getNextChapterTitle(chapters: Chapter[]) {
   const next = (chapters.at(-1)?.index ?? 0) + 1
 
   return `${createChapterId(next)} 续写`

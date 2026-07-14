@@ -3,7 +3,11 @@ import path from "node:path"
 import fs from "fs-extra"
 
 import type { SceneKey } from "@/lib/constants/prompts"
-import { defaultPrompts, defaultTemperatures, sceneKeys } from "@/lib/constants/prompts"
+import {
+  defaultPrompts,
+  defaultTemperatures,
+  sceneKeys,
+} from "@/lib/constants/prompts"
 
 export type { SceneKey }
 export { sceneKeys, defaultPrompts, defaultTemperatures }
@@ -72,7 +76,7 @@ export type WorkspaceUiSettings = {
   activeChapterId: string
 }
 
-export type UploadSettings = {
+type UploadSettings = {
   url: string
   apiKey: string
 }

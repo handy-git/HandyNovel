@@ -15,7 +15,7 @@ type NovelState = {
   resetProject: () => void
 }
 
-export type ContinuationPreview = {
+type ContinuationPreview = {
   chapter: NovelProject["chapters"][number]
   phase: "draft" | "revise"
 }

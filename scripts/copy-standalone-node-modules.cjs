@@ -3,7 +3,13 @@ const path = require("node:path")
 const fs = require("fs-extra")
 
 exports.default = async function copyStandaloneNodeModules(context) {
-  const source = path.join(context.packager.projectDir, ".next", "standalone", "node_modules")
+  const source = path.join(
+    context.packager.projectDir,
+    ".next",
+    "standalone",
+    "node_modules"
+  )
+  const pnpmStore = path.join(source, ".pnpm")
   const resourcesDir =
     context.electronPlatformName === "darwin"
       ? path.join(
@@ -25,5 +31,13 @@ exports.default = async function copyStandaloneNodeModules(context) {
     throw new Error(`Standalone node_modules not found: ${source}`)
   }
 
-  await fs.copy(source, target, { overwrite: true, dereference: true })
+  // Top-level package links are dereferenced below, so copying pnpm's backing
+  // store as well would package the same runtime dependencies twice.
+  await fs.copy(source, target, {
+    overwrite: true,
+    dereference: true,
+    filter: (sourcePath) =>
+      sourcePath !== pnpmStore &&
+      !sourcePath.startsWith(`${pnpmStore}${path.sep}`),
+  })
 }

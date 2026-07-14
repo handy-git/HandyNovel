@@ -294,8 +294,7 @@ export async function saveChapterFactByHash(
 
   if (!fileName) {
     const chapterRange = fact.chapterRange as
-      | { startIndex?: number; endIndex?: number }
-      | undefined
+      { startIndex?: number; endIndex?: number } | undefined
     const startIndex = chapterRange?.startIndex ?? 0
     const endIndex = chapterRange?.endIndex ?? 0
     fileName =
@@ -544,7 +543,7 @@ function normalizeLogError(error: unknown) {
   return error
 }
 
-export type FileEntry = {
+type FileEntry = {
   name: string
   path: string
   isDirectory: boolean
@@ -569,8 +568,7 @@ export async function listLogFiles(): Promise<FileEntry[]> {
       const files = await Promise.all(
         subEntries
           .filter(
-            (subEntry) =>
-              subEntry.isFile() && subEntry.name.endsWith(".json")
+            (subEntry) => subEntry.isFile() && subEntry.name.endsWith(".json")
           )
           .map(async (subEntry) => {
             const stats = await fs.stat(path.join(subDir, subEntry.name))
@@ -653,23 +651,19 @@ export async function readMergedChapterFacts() {
     await Promise.all(
       fileNames.map(async (fileName) => {
         try {
-          return (await fs.readJson(
-            path.join(factDir, fileName)
-          )) as StoredFact
+          return (await fs.readJson(path.join(factDir, fileName))) as StoredFact
         } catch {
           return null
         }
       })
     )
   )
-    .filter(
-      (item): item is StoredFact =>
-        Boolean(item?.chapterIds?.length && item.chapterRange && item.fact)
+    .filter((item): item is StoredFact =>
+      Boolean(item?.chapterIds?.length && item.chapterRange && item.fact)
     )
     .sort(
       (a, b) =>
-        (a.chapterRange?.startIndex ?? 0) -
-        (b.chapterRange?.startIndex ?? 0)
+        (a.chapterRange?.startIndex ?? 0) - (b.chapterRange?.startIndex ?? 0)
     )
   if (facts.length !== fileNames.length) {
     throw new Error("部分事实文件损坏或结构不完整")

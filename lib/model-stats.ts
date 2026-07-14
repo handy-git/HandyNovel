@@ -4,7 +4,7 @@ import fs from "fs-extra"
 
 import { getAppSettings, type AiProvider } from "@/lib/app-settings"
 
-export type ModelAnalysisFailure = {
+type ModelAnalysisFailure = {
   reason: string
   count: number
   lastAt: number

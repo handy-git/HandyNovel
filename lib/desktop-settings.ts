@@ -2,7 +2,7 @@ import path from "node:path"
 
 import fs from "fs-extra"
 
-export type WorkspaceState = {
+type WorkspaceState = {
   workspacePath: string
   knownWorkspacePaths: string[]
   knownWorkspaces: WorkspaceCard[]
@@ -10,7 +10,7 @@ export type WorkspaceState = {
   source: "env" | "config" | "default"
 }
 
-export type WorkspaceCard = {
+type WorkspaceCard = {
   workspacePath: string
   title: string
   sourceName?: string

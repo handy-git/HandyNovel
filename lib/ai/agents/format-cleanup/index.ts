@@ -11,7 +11,7 @@ import {
 import { getProviderForScene } from "@/lib/app-settings"
 import { getWorkspaceSettings } from "@/lib/workspace-settings"
 
-export type FormatCleanupChapter = {
+type FormatCleanupChapter = {
   id: string
   title: string
   content: string
@@ -75,9 +75,7 @@ export async function streamFormatCleanup(
                 agent: "formatCleanup",
                 label: "格式整理",
                 error:
-                  error instanceof Error
-                    ? error.message
-                    : "格式整理执行失败",
+                  error instanceof Error ? error.message : "格式整理执行失败",
               },
             ])
           )
@@ -139,9 +137,7 @@ export async function streamFormatCleanup(
               {
                 type: "error",
                 error:
-                  error instanceof Error
-                    ? error.message
-                    : "格式整理调用失败",
+                  error instanceof Error ? error.message : "格式整理调用失败",
               },
             ])
           )

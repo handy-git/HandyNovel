@@ -50,7 +50,7 @@ export const memoryItemSchema = z.object({
   importance: z.number().min(1).max(5),
 })
 
-export const chapterFactCharacterSchema = z.object({
+const chapterFactCharacterSchema = z.object({
   name: z.string(),
   aliases: z.array(z.string()).optional(),
   role: z.enum(characterRoles),
@@ -94,7 +94,7 @@ export const savedChapterFactSchema = z
   })
   .passthrough()
 
-export const chapterSchema = z.object({
+const chapterSchema = z.object({
   id: z.string(),
   index: z.number(),
   title: z.string(),
@@ -102,12 +102,12 @@ export const chapterSchema = z.object({
   wordCount: z.number().optional(),
 })
 
-export const draftSchema = z.object({
+const draftSchema = z.object({
   title: z.string(),
   content: z.string(),
 })
 
-export const memorySchema = z.object({
+const memorySchema = z.object({
   summary: z.string(),
   outline: z.array(memoryItemSchema),
   characters: z.array(characterSchema),
@@ -143,12 +143,6 @@ export const projectPayloadSchema = z.object({
   currentDraft: draftSchema.optional(),
 })
 
-export const chapterAnalyzeResponseSchema = z.object({
-  mode: z.literal("chapterAnalyze"),
-  memory: memorySchema,
-  note: z.string().optional(),
-})
-
 export const memoryCompactResponseSchema = z.object({
   mode: z.literal("memoryCompact"),
   memory: memorySchema,
@@ -162,11 +156,10 @@ export const continueResponseSchema = z.object({
 })
 
 export type ProjectPayload = z.infer<typeof projectPayloadSchema>
-export type PromptCharacter = z.infer<typeof characterSchema>
-export type ChapterFact = z.infer<typeof chapterFactSchema>
+type PromptCharacter = z.infer<typeof characterSchema>
 export type SavedChapterFact = z.infer<typeof savedChapterFactSchema>
 export type AiResponse =
-  | z.infer<typeof chapterAnalyzeResponseSchema>
+  | { mode: "chapterAnalyze"; memory: Memory; note?: string }
   | z.infer<typeof memoryCompactResponseSchema>
   | z.infer<typeof continueResponseSchema>
 
@@ -195,7 +188,7 @@ export class AiResponseFormatError extends Error {
   }
 }
 
-export type AiAgentLogContext = {
+type AiAgentLogContext = {
   group: "chapterAnalyze" | "continuation"
   agentId: string
   agentLabel: string
@@ -328,10 +321,7 @@ export async function createChatCompletionTextWithRaw(
   }
 }
 
-export function getChatCompletionText(
-  completion: ChatCompletion,
-  scene: string
-) {
+function getChatCompletionText(completion: ChatCompletion, scene: string) {
   const choices = (completion as { choices?: unknown }).choices
   if (!Array.isArray(choices) || choices.length === 0) {
     throw new Error(`${scene}返回缺少 choices，请检查模型接口兼容性`)
@@ -472,7 +462,7 @@ export function normalizeReturnedCharacters(
   }))
 }
 
-export function createReturnedMemoryItem(
+function createReturnedMemoryItem(
   item: z.infer<typeof memoryItemSchema> | string,
   chapterTitle = ""
 ): MemoryItem {

@@ -99,12 +99,10 @@ Electron/Chromium 的运行缓存会写到系统临时目录，不放在 `~/.han
 - UI：shadcn/ui + Base UI
 - 状态持久化：zustand
 - 工作区文件读写：fs-extra
-- 工作区目录名：slugify
 - 导出下载：file-saver
 - 接口校验：zod
 - AI 调用：OpenAI 官方 SDK
 - 可拖拽布局：react-resizable-panels
-- TXT 导入：react-dropzone
 
 TXT 分章和本地启发式分析暂时保留在 `lib/novel.ts`。中文网文 TXT 分章没有足够通用且热门的稳定库，后续如果接入更成熟的解析器，再替换这部分。
 

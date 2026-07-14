@@ -18,7 +18,6 @@ import {
   formatActiveMemoryItems,
   getChatCompletionDelta,
   getFocusedCharacters,
-  getFocusCharacterPrompt,
   getProviderById,
   isProviderReady,
   parseAiJson,
@@ -27,6 +26,17 @@ import {
   type AiResponse,
   type ProjectPayload,
 } from "@/lib/ai/shared"
+import {
+  draftContinuationPrompt,
+  planContinuationPrompt,
+  reviewContinuationPrompt,
+  reviseContinuationPrompt,
+  streamContinuePrompt,
+  streamRevisePrompt,
+  type ChapterPlan,
+  type ContinuationPrompts,
+  type DraftReview,
+} from "@/lib/ai/agents/continuation/prompts"
 
 const continuationAgentConfigs = {
   continuePlan: {
@@ -52,13 +62,6 @@ const continuationAgentConfigs = {
 } as const
 
 type ContinuationAgentKey = keyof typeof continuationAgentConfigs
-type ContinuationPromptKey =
-  | "continuePlan"
-  | "continueDraft"
-  | "continueReview"
-  | "continueRevise"
-type ContinuationPrompts = Record<ContinuationPromptKey, string>
-
 const chapterPlanSchema = z.object({
   titleHint: z.string(),
   goal: z.string(),
@@ -77,14 +80,6 @@ const draftReviewSchema = z.object({
   revisionAdvice: z.string(),
 })
 
-const webNovelFormatRules = [
-  "格式要求：正文必须使用标准网文小说分段格式，不要把正文连成一大段。",
-  "格式要求：自然段之间用空行分隔；对白、动作、心理、场景转换需要分别起段。",
-  "格式要求：每段不宜过长，避免连续超过约300字不换段；不要用项目符号或小标题拆正文。",
-] as const
-
-type ChapterPlan = z.infer<typeof chapterPlanSchema>
-type DraftReview = z.infer<typeof draftReviewSchema>
 type ContinuationContext = ReturnType<typeof buildContinuationContext>
 
 async function createContinuationRunner(
@@ -198,277 +193,33 @@ export async function callContinuation(
   } satisfies AiResponse
 }
 
+type ExistingContinuationResults = {
+  plan?: ChapterPlan
+  draft?: Draft
+  review?: DraftReview
+}
+
+type ContinuationEmitter = ReturnType<typeof createContinuationEmitter>
+
 export async function streamContinuation(
   project: ProjectPayload | undefined,
   providerOverrideId?: string,
-  existingResults?: {
-    plan?: ChapterPlan
-    draft?: Draft
-    review?: DraftReview
-  }
+  existingResults?: ExistingContinuationResults
 ) {
   const settings = await getWorkspaceSettings()
-  const encoder = new TextEncoder()
-
   const stream = new ReadableStream({
     async start(controller) {
-      let title = project?.currentDraft?.title || "续写"
-      let content = ""
-
-      const emitAgentStart = (agent: ContinuationAgentKey) => {
-        const config = continuationAgentConfigs[agent]
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "agentStart",
-                agent,
-                label: config.label,
-                description: config.description,
-              },
-            ])
-          )
-        )
-      }
-      const emitAgentDone = (
-        agent: ContinuationAgentKey,
-        startedAt: number,
-        result: unknown,
-        request?: unknown
-      ) => {
-        const config = continuationAgentConfigs[agent]
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "agentDone",
-                agent,
-                label: config.label,
-                elapsedMs: Date.now() - startedAt,
-                result,
-                request,
-              },
-            ])
-          )
-        )
-      }
-      const emitAgentSkipped = (agent: ContinuationAgentKey, result: unknown) => {
-        const config = continuationAgentConfigs[agent]
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "agentSkipped",
-                agent,
-                label: config.label,
-                result,
-              },
-            ])
-          )
-        )
-      }
-      const emitAgentError = (agent: ContinuationAgentKey, error: unknown) => {
-        const config = continuationAgentConfigs[agent]
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "agentError",
-                agent,
-                label: config.label,
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : `${config.label} 执行失败`,
-              },
-            ])
-          )
-        )
-      }
-      const emitRevisionDelta = (content: string) => {
-        controller.enqueue(
-          encoder.encode(toNdjson([{ type: "revisionDelta", content }]))
-        )
-      }
-
-      let draftStarted = false
-      let draftCompleted = false
-
+      const emitter = createContinuationEmitter(controller)
       try {
-        const prompts = getContinuationPrompts(project, settings.prompts)
-        const context = buildContinuationContext(project)
-
-        // Plan: skip if already exists
-        let plan: ChapterPlan
-        if (existingResults?.plan) {
-          plan = existingResults.plan
-          emitAgentSkipped("continuePlan", plan)
-        } else {
-          emitAgentStart("continuePlan")
-          const planStartedAt = Date.now()
-          try {
-            const planRunner = await createContinuationRunner(
-              "continuePlan",
-              providerOverrideId
-            )
-            const planBody = {
-              ...defaultThinking,
-              model: planRunner.model,
-              temperature: settings.temperatures?.continuePlan ?? 0.35,
-              messages: [
-                {
-                  role: "system",
-                  content:
-                    "你是小说章节规划助手，只规划下一章关键节拍，不写正文。不要声称模仿任何现实作者。只输出 JSON。",
-                },
-                {
-                  role: "user",
-                  content: planContinuationPrompt(project, prompts, context),
-                },
-              ],
-            }
-            plan = await planContinuation(
-              planRunner.client,
-              planRunner.model,
-              project,
-              prompts,
-              context,
-              settings.temperatures?.continuePlan
-            )
-            emitAgentDone("continuePlan", planStartedAt, plan, planBody)
-          } catch (error) {
-            emitAgentError("continuePlan", error)
-            throw error
-          }
-        }
-
-        // Draft: skip if already exists
-        let draft: Draft
-        if (existingResults?.draft) {
-          draft = existingResults.draft
-          title = draft.title
-          content = draft.content
-          emitAgentSkipped("continueDraft", summarizeDraft(draft))
-        } else {
-          emitAgentStart("continueDraft")
-          draftStarted = true
-          const draftStartedAt = Date.now()
-          const draftLogStartedAt = new Date().toISOString()
-          const draftRunner = await createContinuationRunner(
-            "continueDraft",
-            providerOverrideId
-          )
-          const draftBody = {
-            ...defaultThinking,
-            model: draftRunner.model,
-            temperature: settings.temperatures?.continueDraft ?? 0.75,
-            stream: true,
-            messages: [
-              {
-                role: "system",
-                content:
-                  "你是小说续写助手，只输出下一章正文。第一行是章节标题，其后是正文。不要解释写作方法。",
-              },
-              {
-                role: "user",
-                content: streamContinuePrompt(project, prompts, context, plan),
-              },
-            ],
-          } satisfies ChatCompletionCreateParamsStreaming
-
-          try {
-            const completion = await draftRunner.client.chat.completions.create(
-              draftBody
-            )
-
-            for await (const chunk of completion) {
-              const delta = getChatCompletionDelta(chunk)
-              if (!delta) {
-                continue
-              }
-              content += delta
-              controller.enqueue(
-                encoder.encode(toNdjson([{ type: "delta", content: delta }]))
-              )
-            }
-
-            const parsed = parseStreamDraft(title, content)
-            assertDraftSuccess(parsed, "正文续写", project)
-            await appendAgentLog({
-              ...getContinuationLog(project, "continueDraft"),
-              status: "success",
-              request: draftBody,
-              response: {
-                content,
-                draft: parsed,
-              },
-              startedAt: draftLogStartedAt,
-              endedAt: new Date().toISOString(),
-            })
-            title = parsed.title
-            emitAgentDone("continueDraft", draftStartedAt, summarizeDraft(parsed), draftBody)
-            draftCompleted = true
-            draft = parsed
-          } catch (error) {
-            await appendAgentLog({
-              ...getContinuationLog(project, "continueDraft"),
-              status: "error",
-              request: draftBody,
-              response: {
-                content,
-              },
-              error,
-              startedAt: draftLogStartedAt,
-              endedAt: new Date().toISOString(),
-            })
-            throw error
-          }
-        }
-
-        const finalDraft = await finalizeStreamDraft(
+        await runStreamContinuation(
           project,
-          prompts,
-          context,
-          plan,
-          draft,
           providerOverrideId,
-          settings.temperatures,
-          {
-            emitAgentStart,
-            emitAgentDone,
-            emitAgentSkipped,
-            emitAgentError,
-            emitRevisionDelta,
-          },
-          existingResults?.review
-        )
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "done",
-                draft: finalDraft.draft,
-                note: finalDraft.note,
-                plan,
-              },
-            ])
-          )
+          existingResults,
+          settings,
+          emitter
         )
       } catch (error) {
-        if (draftStarted && !draftCompleted) {
-          emitAgentError("continueDraft", error)
-        }
-        controller.enqueue(
-          encoder.encode(
-            toNdjson([
-              {
-                type: "error",
-                error:
-                  error instanceof Error ? error.message : "AI 续写调用失败",
-              },
-            ])
-          )
-        )
+        emitter.emitError(error)
       } finally {
         controller.close()
       }
@@ -483,6 +234,260 @@ export async function streamContinuation(
   })
 }
 
+async function runStreamContinuation(
+  project: ProjectPayload | undefined,
+  providerOverrideId: string | undefined,
+  existingResults: ExistingContinuationResults | undefined,
+  settings: Awaited<ReturnType<typeof getWorkspaceSettings>>,
+  emitter: ContinuationEmitter
+) {
+  const prompts = getContinuationPrompts(project, settings.prompts)
+  const context = buildContinuationContext(project)
+  const plan = await resolveStreamPlan(
+    project,
+    prompts,
+    context,
+    providerOverrideId,
+    settings.temperatures?.continuePlan,
+    existingResults?.plan,
+    emitter
+  )
+  const draft = await resolveStreamDraft(
+    project,
+    prompts,
+    context,
+    plan,
+    providerOverrideId,
+    settings.temperatures?.continueDraft,
+    existingResults?.draft,
+    emitter
+  )
+  const finalDraft = await finalizeStreamDraft(
+    project,
+    prompts,
+    context,
+    plan,
+    draft,
+    providerOverrideId,
+    settings.temperatures,
+    emitter,
+    existingResults?.review
+  )
+  emitter.emitDone(finalDraft.draft, finalDraft.note, plan)
+}
+
+async function resolveStreamPlan(
+  project: ProjectPayload | undefined,
+  prompts: ContinuationPrompts,
+  context: ContinuationContext,
+  providerOverrideId: string | undefined,
+  temperature: number | undefined,
+  existingPlan: ChapterPlan | undefined,
+  emitter: ContinuationEmitter
+) {
+  if (existingPlan) {
+    emitter.emitAgentSkipped("continuePlan", existingPlan)
+    return existingPlan
+  }
+
+  emitter.emitAgentStart("continuePlan")
+  const startedAt = Date.now()
+  try {
+    const runner = await createContinuationRunner(
+      "continuePlan",
+      providerOverrideId
+    )
+    const request = {
+      ...defaultThinking,
+      model: runner.model,
+      temperature: temperature ?? 0.35,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说章节规划助手，只规划下一章关键节拍，不写正文。不要声称模仿任何现实作者。只输出 JSON。",
+        },
+        {
+          role: "user",
+          content: planContinuationPrompt(project, prompts, context),
+        },
+      ],
+    }
+    const plan = await planContinuation(
+      runner.client,
+      runner.model,
+      project,
+      prompts,
+      context,
+      temperature
+    )
+    emitter.emitAgentDone("continuePlan", startedAt, plan, request)
+    return plan
+  } catch (error) {
+    emitter.emitAgentError("continuePlan", error)
+    throw error
+  }
+}
+
+async function resolveStreamDraft(
+  project: ProjectPayload | undefined,
+  prompts: ContinuationPrompts,
+  context: ContinuationContext,
+  plan: ChapterPlan,
+  providerOverrideId: string | undefined,
+  temperature: number | undefined,
+  existingDraft: Draft | undefined,
+  emitter: ContinuationEmitter
+) {
+  if (existingDraft) {
+    emitter.emitAgentSkipped("continueDraft", summarizeDraft(existingDraft))
+    return existingDraft
+  }
+
+  emitter.emitAgentStart("continueDraft")
+  const startedAt = Date.now()
+  const logStartedAt = new Date().toISOString()
+  let request: ChatCompletionCreateParamsStreaming | undefined
+  let content = ""
+
+  try {
+    const runner = await createContinuationRunner(
+      "continueDraft",
+      providerOverrideId
+    )
+    request = {
+      ...defaultThinking,
+      model: runner.model,
+      temperature: temperature ?? 0.75,
+      stream: true,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是小说续写助手，只输出下一章正文。第一行是章节标题，其后是正文。不要解释写作方法。",
+        },
+        {
+          role: "user",
+          content: streamContinuePrompt(project, prompts, context, plan),
+        },
+      ],
+    }
+    const completion = await runner.client.chat.completions.create(request)
+    for await (const chunk of completion) {
+      const delta = getChatCompletionDelta(chunk)
+      if (delta) {
+        content += delta
+        emitter.emitDelta(delta)
+      }
+    }
+
+    const draft = parseStreamDraft(
+      project?.currentDraft?.title || "续写",
+      content
+    )
+    assertDraftSuccess(draft, "正文续写", project)
+    await appendAgentLog({
+      ...getContinuationLog(project, "continueDraft"),
+      status: "success",
+      request,
+      response: { content, draft },
+      startedAt: logStartedAt,
+      endedAt: new Date().toISOString(),
+    })
+    emitter.emitAgentDone(
+      "continueDraft",
+      startedAt,
+      summarizeDraft(draft),
+      request
+    )
+    return draft
+  } catch (error) {
+    if (request) {
+      await appendAgentLog({
+        ...getContinuationLog(project, "continueDraft"),
+        status: "error",
+        request,
+        response: { content },
+        error,
+        startedAt: logStartedAt,
+        endedAt: new Date().toISOString(),
+      })
+    }
+    emitter.emitAgentError("continueDraft", error)
+    throw error
+  }
+}
+
+function createContinuationEmitter(
+  controller: ReadableStreamDefaultController<Uint8Array>
+) {
+  const encoder = new TextEncoder()
+  const emit = (event: Record<string, unknown>) => {
+    controller.enqueue(encoder.encode(toNdjson([event])))
+  }
+  const getConfig = (agent: ContinuationAgentKey) =>
+    continuationAgentConfigs[agent]
+
+  return {
+    emitAgentStart(agent: ContinuationAgentKey) {
+      const config = getConfig(agent)
+      emit({
+        type: "agentStart",
+        agent,
+        label: config.label,
+        description: config.description,
+      })
+    },
+    emitAgentDone(
+      agent: ContinuationAgentKey,
+      startedAt: number,
+      result: unknown,
+      request?: unknown
+    ) {
+      emit({
+        type: "agentDone",
+        agent,
+        label: getConfig(agent).label,
+        elapsedMs: Date.now() - startedAt,
+        result,
+        request,
+      })
+    },
+    emitAgentSkipped(agent: ContinuationAgentKey, result: unknown) {
+      emit({
+        type: "agentSkipped",
+        agent,
+        label: getConfig(agent).label,
+        result,
+      })
+    },
+    emitAgentError(agent: ContinuationAgentKey, error: unknown) {
+      const config = getConfig(agent)
+      emit({
+        type: "agentError",
+        agent,
+        label: config.label,
+        error:
+          error instanceof Error ? error.message : `${config.label} 执行失败`,
+      })
+    },
+    emitRevisionDelta(content: string) {
+      emit({ type: "revisionDelta", content })
+    },
+    emitDelta(content: string) {
+      emit({ type: "delta", content })
+    },
+    emitDone(draft: Draft, note: string, plan: ChapterPlan) {
+      emit({ type: "done", draft, note, plan })
+    },
+    emitError(error: unknown) {
+      emit({
+        type: "error",
+        error: error instanceof Error ? error.message : "AI 续写调用失败",
+      })
+    },
+  }
+}
 async function planContinuation(
   client: OpenAI,
   model: string,
@@ -769,9 +774,8 @@ async function finalizeStreamDraft(
       let revisedContent = ""
 
       try {
-        const completion = await reviseRunner.client.chat.completions.create(
-          reviseBody
-        )
+        const completion =
+          await reviseRunner.client.chat.completions.create(reviseBody)
         for await (const chunk of completion) {
           const delta = getChatCompletionDelta(chunk)
           if (!delta) {
@@ -819,174 +823,6 @@ async function finalizeStreamDraft(
     draft: finalDraft,
     note: buildContinueNote(review, finalDraft !== draft),
   }
-}
-
-function planContinuationPrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext
-) {
-  return [
-    prompts.continuePlan,
-    "任务：先规划下一章，不要写正文。计划只保留关键节拍，给正文留下发挥空间。",
-    "规划必须承接最近章节，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
-    "不要突然引入未铺垫的新设定，不要用总结替代场景推进。",
-    "请只输出以下 JSON 结构：",
-    "{",
-    '  "titleHint": "章节标题建议",',
-    '  "goal": "本章核心目标",',
-    '  "opening": "开场承接点",',
-    '  "keyBeats": ["关键剧情节拍"],',
-    '  "characterMoves": ["角色行动或关系推进"],',
-    '  "continuityNotes": ["必须承接的上下文"],',
-    '  "foreshadows": ["要回收或继续埋下的伏笔"],',
-    '  "avoid": ["本章禁止事项"]',
-    "}",
-    `目标字数：${project?.targetWords ?? 3000}`,
-    `参考最近章节数：${project?.recentChapterCount ?? 3}`,
-    getFocusCharacterPrompt(project),
-    "续写上下文如下：",
-    JSON.stringify(context, null, 2).slice(0, 32000),
-  ].join("\n")
-}
-
-function draftContinuationPrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext,
-  plan: ChapterPlan
-) {
-  return [
-    prompts.continueDraft,
-    "请根据章节计划和续写上下文写下一章正文。",
-    "要求：正文必须是具体场景推进，有动作、对话、心理和信息变化；不要写成大纲、总结或说明文。",
-    "要求：严格承接上一章结尾，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
-    "要求：允许自然扩写计划，但不得违背计划中的 avoid。",
-    ...webNovelFormatRules,
-    "请只输出以下 JSON 结构：",
-    "{",
-    '  "mode": "continue",',
-    '  "draft": { "title": "章节标题", "content": "正文" },',
-    '  "note": "简短状态"',
-    "}",
-    `目标字数：${project?.targetWords ?? 3000}`,
-    `参考最近章节数：${project?.recentChapterCount ?? 3}`,
-    getFocusCharacterPrompt(project),
-    "章节计划：",
-    JSON.stringify(plan, null, 2),
-    "续写上下文如下：",
-    JSON.stringify(context, null, 2).slice(0, 32000),
-  ].join("\n")
-}
-
-function reviewContinuationPrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext,
-  plan: ChapterPlan,
-  draft: Draft
-) {
-  return [
-    prompts.continueReview,
-    "任务：检查下一章草稿是否满足续写要求。不要重写正文。",
-    "重点检查：是否承接上一章；是否违背角色状态；是否引入未铺垫设定；是否偏离章节计划；是否像总结而不是正文；是否明显不足目标字数；是否缺少标准网文分段。",
-    "只有出现严重断层、严重跑偏、严重设定冲突、明显不是正文，或正文连成一大段缺少段落换行时，severity 才能为 high。",
-    ...webNovelFormatRules,
-    "请只输出以下 JSON 结构：",
-    "{",
-    '  "pass": true,',
-    '  "severity": "low",',
-    '  "issues": ["问题列表，没有问题则为空数组"],',
-    '  "revisionAdvice": "如需修订，给出明确修订方向；否则写无需修订"',
-    "}",
-    `目标字数：${project?.targetWords ?? 3000}`,
-    "章节计划：",
-    JSON.stringify(plan, null, 2),
-    "续写上下文摘要：",
-    JSON.stringify(context, null, 2).slice(0, 18000),
-    "草稿：",
-    JSON.stringify(draft, null, 2).slice(0, 36000),
-  ].join("\n")
-}
-
-function reviseContinuationPrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext,
-  plan: ChapterPlan,
-  draft: Draft,
-  review: DraftReview
-) {
-  return [
-    prompts.continueRevise,
-    "请根据自检意见修订下一章。保留原草稿中可用的场景和表达，只修严重问题。",
-    "修订必须继续遵守章节计划、最近章节、角色状态、时间线、伏笔、金手指、世界观和约束。",
-    ...webNovelFormatRules,
-    "请只输出以下 JSON 结构：",
-    "{",
-    '  "mode": "continue",',
-    '  "draft": { "title": "章节标题", "content": "修订后的正文" },',
-    '  "note": "简短状态"',
-    "}",
-    `目标字数：${project?.targetWords ?? 3000}`,
-    "章节计划：",
-    JSON.stringify(plan, null, 2),
-    "自检意见：",
-    JSON.stringify(review, null, 2),
-    "续写上下文摘要：",
-    JSON.stringify(context, null, 2).slice(0, 18000),
-    "原草稿：",
-    JSON.stringify(draft, null, 2).slice(0, 36000),
-  ].join("\n")
-}
-
-function streamContinuePrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext,
-  plan: ChapterPlan
-) {
-  return [
-    prompts.continueDraft,
-    `目标字数：${project?.targetWords ?? 3000}`,
-    `参考最近章节数：${project?.recentChapterCount ?? 3}`,
-    getFocusCharacterPrompt(project),
-    "请根据章节计划和续写上下文写下一章正文。",
-    "要求：正文必须是具体场景推进，有动作、对话、心理和信息变化；不要写成大纲、总结或说明文。",
-    "要求：严格承接上一章结尾，遵守角色状态、时间线、伏笔、金手指、世界观和约束。",
-    ...webNovelFormatRules,
-    "输出格式：第一行章节标题，空一行后输出正文；正文段落之间继续用空行分隔。不要输出 JSON，不要解释。",
-    "章节计划：",
-    JSON.stringify(plan, null, 2),
-    "续写上下文如下：",
-    JSON.stringify(context, null, 2).slice(0, 32000),
-  ].join("\n")
-}
-
-function streamRevisePrompt(
-  project: ProjectPayload | undefined,
-  prompts: ContinuationPrompts,
-  context: ContinuationContext,
-  plan: ChapterPlan,
-  draft: Draft,
-  review: DraftReview
-) {
-  return [
-    prompts.continueRevise,
-    "请根据自检意见修订下一章。保留原草稿中可用的场景和表达，只修严重问题。",
-    "修订必须继续遵守章节计划、最近章节、角色状态、时间线、伏笔、金手指、世界观和约束。",
-    ...webNovelFormatRules,
-    "输出格式：第一行章节标题，空一行后输出修订后的正文；正文段落之间继续用空行分隔。不要输出 JSON，不要解释。",
-    `目标字数：${project?.targetWords ?? 3000}`,
-    "章节计划：",
-    JSON.stringify(plan, null, 2),
-    "自检意见：",
-    JSON.stringify(review, null, 2),
-    "续写上下文摘要：",
-    JSON.stringify(context, null, 2).slice(0, 18000),
-    "原草稿：",
-    JSON.stringify(draft, null, 2).slice(0, 36000),
-  ].join("\n")
 }
 
 function summarizeDraft(draft: Draft) {

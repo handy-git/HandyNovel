@@ -1,7 +1,7 @@
 import { createClient, type WebDAVClient } from "webdav"
 import type { WebDAVConfig } from "./app-settings"
 
-export type SyncResult = {
+type SyncResult = {
   success: boolean
   message: string
   uploadedCount: number
@@ -10,7 +10,7 @@ export type SyncResult = {
 
 const ROOT_DIR = "/HandyNovel"
 
-export function createWebDAVClient(config: WebDAVConfig): WebDAVClient {
+function createWebDAVClient(config: WebDAVConfig): WebDAVClient {
   return createClient(config.url, {
     username: config.username,
     password: config.password,
