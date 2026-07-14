@@ -1,5 +1,5 @@
 export type AnalysisActivity = {
-  status: "idle" | "running" | "done"
+  status: "idle" | "running" | "paused" | "done"
   currentTitle: string
   currentChapterIndex: number
   startedAt: number

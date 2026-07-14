@@ -59,7 +59,7 @@ Route Handler 负责请求校验、状态码和响应组装；可复用的文件
 - `use-workbench-settings.ts`、`use-workbench-ui-state.ts`：设置加载与纯 UI 状态。
 - `use-analysis-state.ts`：AI 任务通用进度、Agent 状态和重试信号。
 - `use-workbench-ai-runtime.ts`：组合事实提取、事实分析、续写和格式整理控制器。
-- `use-fact-extraction.ts`：按章节并发提取事实。
+- `use-fact-extraction.ts`：按章节批次并发提取事实。
 - `use-chapter-analysis-controller.ts`：根据全部有效事实生成长期记忆。
 - `use-continuation-controller.ts`：续写阶段、流式预览和模型重试。
 - `use-formatting-controller.ts`：章节格式整理及原文恢复。
@@ -100,7 +100,7 @@ Route Handler 负责请求校验、状态码和响应组装；可复用的文件
 2. NDJSON 可能按任意字节边界分块，必须使用 `readResponseLines` 保留未完成半行。
 3. 章节分析中 Agent 重试可与主响应流并行。主流报错时先等待并合并已启动的重试，不能直接丢弃已恢复结果。
 4. 续写切换 Provider 时复用已完成的 plan、draft 和 review，只从失败阶段继续；不得无条件重跑所有阶段。
-5. 事实提取只生成与当前章节正文哈希匹配的事实文件；事实分析仅在全部原文章节都有有效事实时重建长期记忆，失败结果不得覆盖已有记忆。
+5. 事实提取只生成与当前批次章节正文哈希匹配的事实文件；事实分析仅在全部原文章节都有有效事实时重建长期记忆，失败结果不得覆盖已有记忆。
 6. 格式整理只有成功完成后才保存原文快照，失败结果不能覆盖可恢复版本。
 7. 工作区文件是业务数据，Electron/Chromium 运行缓存是临时数据，两者不得写入同一目录。
 8. Provider、重试、统计和 Agent 状态更新应使用已有共享工具，避免不同控制器出现不一致规则。

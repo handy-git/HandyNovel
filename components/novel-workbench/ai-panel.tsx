@@ -1,7 +1,14 @@
 "use client"
 
 import { useState } from "react"
-import { BotIcon, FileTextIcon, Loader2Icon, SparklesIcon } from "lucide-react"
+import {
+  BotIcon,
+  FileTextIcon,
+  Loader2Icon,
+  PauseIcon,
+  PlayIcon,
+  SparklesIcon,
+} from "lucide-react"
 
 import {
   QuickSettings,
@@ -29,6 +36,8 @@ type AiPanelProps = {
   settings: WorkspaceSettings
   isAnalyzing: boolean
   isExtractingFacts: boolean
+  isFactExtractionPauseRequested: boolean
+  isFactExtractionPaused: boolean
   isWriting: boolean
   isFormatting: boolean
   analysisProgress: { done: number; total: number }
@@ -40,6 +49,8 @@ type AiPanelProps = {
   validFactCount: number
   pendingFactCount: number
   onExtractFacts: () => void
+  onPauseFactExtraction: () => void
+  onContinueFactExtraction: () => void
   onAnalyzeFacts: () => void
   onContinue: () => void
   providers: AiProvider[]
@@ -120,12 +131,16 @@ export function AiPanel(props: AiPanelProps) {
 function AiHeader({
   isAnalyzing,
   isExtractingFacts,
+  isFactExtractionPauseRequested,
+  isFactExtractionPaused,
   isWriting,
   isFormatting,
   canContinue,
   isLoadingFactsAnalysis,
   pendingFactCount,
   onExtractFacts,
+  onPauseFactExtraction,
+  onContinueFactExtraction,
   onAnalyzeFacts,
   onContinue,
   settingsPanel,
@@ -147,12 +162,37 @@ function AiHeader({
           <Button
             variant="outline"
             disabled={
-              isAnalyzing || isWriting || isFormatting || pendingFactCount === 0
+              isExtractingFacts
+                ? isFactExtractionPauseRequested
+                : isAnalyzing ||
+                  isWriting ||
+                  isFormatting ||
+                  pendingFactCount === 0
             }
-            onClick={onExtractFacts}
+            onClick={
+              isExtractingFacts
+                ? onPauseFactExtraction
+                : isFactExtractionPaused
+                  ? onContinueFactExtraction
+                  : onExtractFacts
+            }
           >
-            {isExtractingFacts ? <Loader2Icon /> : <FileTextIcon />}
-            提取事实
+            {isFactExtractionPauseRequested ? (
+              <Loader2Icon />
+            ) : isExtractingFacts ? (
+              <PauseIcon />
+            ) : isFactExtractionPaused ? (
+              <PlayIcon />
+            ) : (
+              <FileTextIcon />
+            )}
+            {isFactExtractionPauseRequested
+              ? "暂停中"
+              : isExtractingFacts
+                ? "暂停"
+                : isFactExtractionPaused
+                  ? "继续提取"
+                  : "提取事实"}
           </Button>
           <Button
             variant="outline"

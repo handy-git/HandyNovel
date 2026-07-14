@@ -89,9 +89,11 @@ export function AiRunPanel({
       ? "续写中"
       : isAnalyzing
         ? "处理中"
-        : activity.status === "done"
-          ? "已完成"
-          : "待命"
+        : activity.status === "paused"
+          ? "已暂停"
+          : activity.status === "done"
+            ? "已完成"
+            : "待命"
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
     : `已提取 ${processedCount} 章事实`

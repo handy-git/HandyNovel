@@ -635,25 +635,21 @@ type StoredFact = {
   sourceHash?: string
   extractorVersion?: number
   fact?: Record<string, unknown>
+  updatedAt?: string
 }
 
 export async function getValidFactChapterIds(chapters: FactChapter[]) {
-  const facts = indexSingleChapterFacts(await readStoredFacts())
+  const facts = selectValidFacts(chapters, await readStoredFacts())
 
-  return chapters
-    .filter((chapter) => isCurrentFact(facts.get(chapter.id), chapter))
-    .map((chapter) => chapter.id)
+  return Array.from(new Set(facts.flatMap((fact) => fact.chapterIds ?? [])))
 }
 
 export async function readMergedChapterFacts(chapters: FactChapter[]) {
-  const facts = indexSingleChapterFacts(await readStoredFacts())
-  const validFacts = chapters.flatMap((chapter) => {
-    const fact = facts.get(chapter.id)
-    return isCurrentFact(fact, chapter) ? [fact] : []
-  })
-  if (validFacts.length !== chapters.length) {
+  const validFacts = selectValidFacts(chapters, await readStoredFacts())
+  const validIds = new Set(validFacts.flatMap((fact) => fact.chapterIds ?? []))
+  if (validIds.size !== chapters.length) {
     throw new Error(
-      `还有 ${chapters.length - validFacts.length} 章没有有效事实，请先完成事实提取`
+      `还有 ${chapters.length - validIds.size} 章没有有效事实，请先完成事实提取`
     )
   }
 
@@ -681,21 +677,37 @@ export async function readMergedChapterFacts(chapters: FactChapter[]) {
   }
 }
 
-function indexSingleChapterFacts(facts: StoredFact[]) {
-  return new Map(
-    facts.flatMap((fact) =>
-      fact.chapterIds?.length === 1 ? [[fact.chapterIds[0], fact] as const] : []
+function selectValidFacts(chapters: FactChapter[], facts: StoredFact[]) {
+  const chapterMap = new Map(chapters.map((chapter) => [chapter.id, chapter]))
+  const coveredIds = new Set<string>()
+  const selected = facts
+    .filter((fact) => {
+      const factChapters = (fact.chapterIds ?? []).flatMap((chapterId) => {
+        const chapter = chapterMap.get(chapterId)
+        return chapter ? [chapter] : []
+      })
+      return (
+        factChapters.length === fact.chapterIds?.length &&
+        fact.sourceHash === createChapterFactHash(factChapters) &&
+        fact.extractorVersion === factExtractorVersion
+      )
+    })
+    .sort((left, right) =>
+      (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "")
     )
-  )
-}
+    .filter((fact) => {
+      const chapterIds = fact.chapterIds ?? []
+      if (chapterIds.some((chapterId) => coveredIds.has(chapterId))) {
+        return false
+      }
+      chapterIds.forEach((chapterId) => coveredIds.add(chapterId))
+      return true
+    })
 
-function isCurrentFact(
-  fact: StoredFact | undefined,
-  chapter: FactChapter
-): fact is StoredFact {
-  return (
-    fact?.sourceHash === createChapterFactHash([chapter]) &&
-    fact.extractorVersion === factExtractorVersion
+  return selected.sort(
+    (left, right) =>
+      (left.chapterRange?.startIndex ?? 0) -
+      (right.chapterRange?.startIndex ?? 0)
   )
 }
 

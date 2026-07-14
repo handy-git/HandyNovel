@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 
-export const factExtractorVersion = 2
+export const factExtractorVersion = 3
 
 type FactChapter = {
   id: string

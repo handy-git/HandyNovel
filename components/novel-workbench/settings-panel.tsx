@@ -785,7 +785,7 @@ function AnalyzeSettings({
       <FieldGroup>
         <NumberField
           id="settings-fact-count"
-          label="每次提取章节数"
+          label="每批章节数"
           min={1}
           value={settings.factExtractChapterCount}
           onChange={(factExtractChapterCount) =>
