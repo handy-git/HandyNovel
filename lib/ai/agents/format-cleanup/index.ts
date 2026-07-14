@@ -51,7 +51,7 @@ export async function streamFormatCleanup(
         )
       }
 
-      const emitAgentDone = (startedAt: number) => {
+      const emitAgentDone = (startedAt: number, request: unknown) => {
         controller.enqueue(
           encoder.encode(
             toNdjson([
@@ -60,6 +60,7 @@ export async function streamFormatCleanup(
                 agent: "formatCleanup",
                 label: "格式整理",
                 elapsedMs: Date.now() - startedAt,
+                request,
               },
             ])
           )
@@ -117,7 +118,7 @@ export async function streamFormatCleanup(
           )
         }
 
-        emitAgentDone(startedAt)
+        emitAgentDone(startedAt, body)
 
         controller.enqueue(
           encoder.encode(

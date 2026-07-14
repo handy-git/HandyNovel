@@ -388,7 +388,10 @@ function WorkbenchPanels(props: WorkbenchPanelsProps) {
         collapsedSize={0}
         collapsible
       >
-        <EditorPanel {...props.editorPanelProps} />
+        <EditorPanel
+          key={props.editorPanelProps.activeChapter?.id}
+          {...props.editorPanelProps}
+        />
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel

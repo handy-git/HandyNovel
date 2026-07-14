@@ -155,6 +155,7 @@ async function runContinuation(
     false
   )
   const total = 1
+  options.analysisAgentsRef.current = []
   options.setAnalysisProgress({ done: 0, total })
   options.setAnalysisActivity(createContinuationActivity())
   let current = project

@@ -25,7 +25,10 @@ export function EditorPanel({
   onRestore,
   onShowDiff,
   hasOriginalContent,
-  onContentChange,
+  isSaving,
+  draftContent,
+  onDraftChange,
+  onSave,
 }: {
   activeChapter?: NovelProject["chapters"][number]
   isFormatting: boolean
@@ -33,13 +36,15 @@ export function EditorPanel({
   onRestore?: (chapterId: string) => void
   onShowDiff?: (chapterId: string) => void
   hasOriginalContent?: boolean
-  onContentChange?: (chapterId: string, content: string) => void
+  isSaving: boolean
+  draftContent?: string
+  onDraftChange: (chapterId: string, content: string) => void
+  onSave: (chapterId: string) => Promise<boolean>
 }) {
   const continuationPreview = useContinuationPreviewStore(
     (state) => state.preview
   )
   const [isEditing, setIsEditing] = useState(false)
-  const [editContent, setEditContent] = useState("")
   const displayedChapter = continuationPreview?.chapter ?? activeChapter
 
   function copyContent() {
@@ -51,16 +56,18 @@ export function EditorPanel({
       .then(() => toast.success("已复制到剪贴板"))
   }
 
-  function toggleEditing() {
+  async function toggleEditing() {
     if (isEditing) {
-      if (activeChapter && onContentChange) {
-        onContentChange(activeChapter.id, editContent)
+      if (!activeChapter) {
+        return
       }
-      setIsEditing(false)
+      const saved = await onSave(activeChapter.id)
+      if (saved) {
+        setIsEditing(false)
+      }
       return
     }
 
-    setEditContent(activeChapter?.content ?? "")
     setIsEditing(true)
   }
 
@@ -77,7 +84,7 @@ export function EditorPanel({
             variant="ghost"
             className="size-8"
             onClick={() => onFormat(displayedChapter.id)}
-            disabled={isFormatting || Boolean(continuationPreview)}
+            disabled={isFormatting || Boolean(continuationPreview) || isEditing}
             title="整理格式"
           >
             {isFormatting ? (
@@ -93,6 +100,7 @@ export function EditorPanel({
                 variant="ghost"
                 className="size-8"
                 onClick={() => onRestore?.(activeChapter.id)}
+                disabled={isEditing || isSaving}
                 title="还原格式"
               >
                 <RefreshCwIcon className="size-4" />
@@ -123,19 +131,28 @@ export function EditorPanel({
             size="icon"
             variant={isEditing ? "secondary" : "ghost"}
             className="size-8"
-            onClick={toggleEditing}
-            disabled={Boolean(continuationPreview)}
-            title={isEditing ? "保存并预览" : "编辑"}
+            onClick={() => void toggleEditing()}
+            disabled={Boolean(continuationPreview) || isSaving}
+            title={isSaving ? "正在保存" : isEditing ? "保存并预览" : "编辑"}
           >
-            <FileTextIcon className="size-4" />
+            {isSaving ? (
+              <Loader2Icon className="size-4 animate-spin" />
+            ) : (
+              <FileTextIcon className="size-4" />
+            )}
           </Button>
         </div>
       </div>
       {isEditing ? (
         <Textarea
           className="flex-1 resize-none rounded-none border-0 p-6 focus-visible:ring-0"
-          value={editContent}
-          onChange={(event) => setEditContent(event.target.value)}
+          value={draftContent ?? activeChapter?.content ?? ""}
+          disabled={isSaving}
+          onChange={(event) => {
+            if (activeChapter) {
+              onDraftChange(activeChapter.id, event.target.value)
+            }
+          }}
         />
       ) : (
         <ScrollArea className="flex-1">

@@ -141,7 +141,13 @@ export function buildWorkbenchViewProps({
           editorPanelProps: {
             activeChapter,
             isFormatting: ai.isFormatting,
+            isSaving: editor.isSavingDrafts,
             onFormat: (chapterId) => void ai.formatSingleChapterById(chapterId),
+            draftContent: activeChapter
+              ? editor.chapterDrafts[activeChapter.id]
+              : undefined,
+            onDraftChange: editor.setChapterDraft,
+            onSave: editor.saveChapterDraft,
           },
           aiPanelProps: {
             project,

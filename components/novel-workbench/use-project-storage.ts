@@ -38,7 +38,11 @@ export function useProjectStorage({
     }
   }
 
-  async function saveProject(next: NovelProject, showToast = true) {
+  async function saveProject(
+    next: NovelProject,
+    showToast = true,
+    throwOnError = false
+  ) {
     try {
       const response = await fetch("/api/projects", {
         method: "POST",
@@ -64,8 +68,11 @@ export function useProjectStorage({
         toast.success("已沉淀到工作区")
       }
       return savedProject
-    } catch {
+    } catch (error) {
       toast.error("保存到工作区失败")
+      if (throwOnError) {
+        throw error
+      }
       return next
     }
   }

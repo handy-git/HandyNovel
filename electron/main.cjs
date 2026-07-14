@@ -1,4 +1,11 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, utilityProcess } = require("electron")
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  shell,
+  utilityProcess,
+} = require("electron")
 const fs = require("node:fs")
 const http = require("node:http")
 const net = require("node:net")
@@ -46,6 +53,21 @@ async function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
     return { action: "deny" }
+  })
+  mainWindow.webContents.on("will-prevent-unload", (event) => {
+    const response = dialog.showMessageBoxSync(mainWindow, {
+      type: "warning",
+      title: "正文尚未保存",
+      message: "当前章节有未保存的正文修改。",
+      detail: "请选择继续编辑并保存，或放弃修改并关闭窗口。",
+      buttons: ["继续编辑", "放弃并关闭"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    if (response === 1) {
+      event.preventDefault()
+    }
   })
 
   await mainWindow.loadURL(appUrl)
@@ -123,7 +145,9 @@ function appendStartupLog(message) {
 
 function getShanghaiTimestamp() {
   const shanghaiOffset = 8 * 60 * 60 * 1000
-  return new Date(Date.now() + shanghaiOffset).toISOString().replace("Z", "+08:00")
+  return new Date(Date.now() + shanghaiOffset)
+    .toISOString()
+    .replace("Z", "+08:00")
 }
 
 function getFreePort() {
@@ -210,7 +234,7 @@ app.on("window-all-closed", () => {
   }
 })
 
-app.on("before-quit", () => {
+app.on("will-quit", () => {
   isQuitting = true
   if (nextProcess) {
     nextProcess.kill()

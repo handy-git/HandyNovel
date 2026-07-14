@@ -32,7 +32,7 @@ export function DiffViewDialog({
             <XIcon className="size-4" />
           </Button>
         </div>
-        <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
+        <div className="grid min-h-0 flex-1 grid-cols-2 divide-x overflow-hidden">
           <DiffColumn title="原文" changes={changes} side="original" />
           <DiffColumn title="整理后" changes={changes} side="formatted" />
         </div>
@@ -51,11 +51,11 @@ function DiffColumn({
   side: "original" | "formatted"
 }) {
   return (
-    <div className="flex min-h-0 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-col">
       <div className="border-b bg-muted/50 px-4 py-2 text-sm font-medium">
         {title}
       </div>
-      <ScrollArea className="flex-1">
+      <ScrollArea className="min-h-0 flex-1">
         <pre className="p-4 text-sm leading-7 whitespace-pre-wrap">
           {changes.map((part, index) => {
             if (

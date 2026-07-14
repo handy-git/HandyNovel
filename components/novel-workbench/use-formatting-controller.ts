@@ -102,7 +102,7 @@ export function useFormattingController({
 
       try {
         const originalContent = chapter.content
-        const formatted = await requestFormattedChapter(
+        const { content: formatted, request } = await requestFormattedChapter(
           chapter,
           providerId,
           (content) => {
@@ -122,10 +122,16 @@ export function useFormattingController({
         setProject(saved)
         setAnalysisProgress({ done: 1, total: 1 })
         updateFormatAgent(
-          createFormatAgent("已完成", "done", startedAt, {
-            chapterId,
-            chapterTitle: chapter.title,
-          })
+          createFormatAgent(
+            "已完成",
+            "done",
+            startedAt,
+            {
+              chapterId,
+              chapterTitle: chapter.title,
+            },
+            request
+          )
         )
         toast.success(`已整理"${chapter.title}"格式`)
       } catch (error) {
@@ -213,7 +219,8 @@ function createFormatAgent(
   detail: string,
   status: AnalysisAgentStatus["status"],
   startedAt: number,
-  result?: unknown
+  result?: unknown,
+  request?: unknown
 ): AnalysisAgentStatus {
   const finishedAt = status === "running" ? 0 : Date.now()
   return {
@@ -226,6 +233,7 @@ function createFormatAgent(
     elapsedMs: finishedAt ? finishedAt - startedAt : 0,
     detail,
     result,
+    request,
   }
 }
 
@@ -256,8 +264,14 @@ async function requestFormattedChapter(
   }
 
   let content = ""
+  let request: unknown
   for await (const line of readResponseLines(response)) {
-    let event: { type?: string; content?: string; error?: string }
+    let event: {
+      type?: string
+      content?: string
+      error?: string
+      request?: unknown
+    }
     try {
       event = JSON.parse(line) as typeof event
     } catch {
@@ -267,6 +281,8 @@ async function requestFormattedChapter(
     if (event.type === "delta" && event.content) {
       content += event.content
       onDelta(content)
+    } else if (event.type === "agentDone") {
+      request = event.request
     } else if (event.type === "error") {
       throw new Error(event.error || "格式整理失败")
     }
@@ -275,5 +291,5 @@ async function requestFormattedChapter(
   if (!content.trim()) {
     throw new Error("格式整理返回空内容")
   }
-  return content
+  return { content, request }
 }

@@ -44,6 +44,8 @@ type WorkbenchActionOptions = {
   ) => Promise<void>
   saveSettingsLater: (settings: AppSettings) => void
   saveDraftLater: (project: NovelProject) => void
+  saveChapterDraft: (chapterId: string) => Promise<boolean>
+  saveAllDrafts: () => Promise<boolean>
   applyPanelLayout: (layout: PanelLayout) => void
 }
 
@@ -91,9 +93,12 @@ async function openProjectWorkspace(options: WorkbenchActionOptions) {
   }
 }
 
-function handleBack(options: WorkbenchActionOptions) {
+async function handleBack(options: WorkbenchActionOptions) {
   if (options.mainTab === "settings" || options.mainTab === "analysis") {
     options.setMainTab("ai")
+    return
+  }
+  if (!(await options.saveAllDrafts())) {
     return
   }
   options.resetStoredProject()
@@ -165,9 +170,18 @@ function updateWorkspaceUi(
   updateWorkspaceSettings(options, { ...options.workspaceSettings, ui })
 }
 
-function selectChapter(options: WorkbenchActionOptions, chapterId: string) {
+async function selectChapter(
+  options: WorkbenchActionOptions,
+  chapterId: string
+) {
   if (options.isWriting) {
     toast("AI 续写中，暂时不能切换章节")
+    return
+  }
+  if (
+    options.activeChapterId &&
+    !(await options.saveChapterDraft(options.activeChapterId))
+  ) {
     return
   }
   const activeChapterId = options.activeChapterId === chapterId ? "" : chapterId

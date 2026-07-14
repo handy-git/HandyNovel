@@ -171,6 +171,8 @@ export function NovelWorkbench() {
     project,
     updateProject,
     queueSave: saveDraftLater,
+    saveProject: (next) => storage.saveProject(next, false, true),
+    cancelQueuedSave: saveDraftLater.cancel,
   })
   const actions = createWorkbenchActions({
     project,
@@ -194,6 +196,8 @@ export function NovelWorkbench() {
     saveWorkspaceSettings: configuration.saveWorkspaceSettings,
     saveSettingsLater,
     saveDraftLater,
+    saveChapterDraft: editor.saveChapterDraft,
+    saveAllDrafts: editor.saveAllDrafts,
     applyPanelLayout: ui.applyPanelLayout,
   })
 
