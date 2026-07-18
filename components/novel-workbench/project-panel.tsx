@@ -43,7 +43,7 @@ type ProjectPanelProps = {
 type ChapterMenu = {
   x: number
   y: number
-  chapterId: string
+  chapterIds: string[]
 }
 
 export function ProjectPanel({
@@ -143,20 +143,22 @@ export function ProjectPanel({
     event.preventDefault()
     if (!selectedIds.has(chapterId)) {
       onSelectionChange([chapterId])
-      onSelect(chapterId)
     }
-    setMenu({ x: event.clientX, y: event.clientY, chapterId })
+    setMenu({
+      x: event.clientX,
+      y: event.clientY,
+      chapterIds: selectedIds.has(chapterId)
+        ? sortChapterIds(project, selectedChapterIds)
+        : [chapterId],
+    })
   }
 
   function runMenuAction(action: (chapterIds: string[]) => void) {
     if (!menu) {
       return
     }
-    const chapterIds = selectedIds.has(menu.chapterId)
-      ? selectedChapterIds
-      : [menu.chapterId]
     setMenu(null)
-    action(sortChapterIds(project, chapterIds))
+    action(menu.chapterIds)
   }
 
   return (
