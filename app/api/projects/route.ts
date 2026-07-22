@@ -71,6 +71,18 @@ const projectSchema = z.object({
     constraints: z.array(memoryItemSchema),
     analyzedChapterIds: z.array(z.string()),
   }),
+  chapterAnalysisCheckpoint: z
+    .object({
+      sourceHash: z.string().min(1),
+      agentResults: z.object({
+        plot: z.unknown().optional(),
+        timeline: z.unknown().optional(),
+        characters: z.unknown().optional(),
+        setting: z.unknown().optional(),
+        style: z.unknown().optional(),
+      }),
+    })
+    .optional(),
   draft: z.object({
     title: z.string(),
     content: z.string(),

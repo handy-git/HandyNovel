@@ -71,6 +71,22 @@ export type Memory = {
   analyzedChapterIds: string[]
 }
 
+const chapterAnalysisAgentKeys = [
+  "plot",
+  "timeline",
+  "characters",
+  "setting",
+  "style",
+] as const
+
+/** 未完成的章节记忆生成检查点 */
+export type ChapterAnalysisCheckpoint = {
+  sourceHash: string
+  agentResults: Partial<
+    Record<(typeof chapterAnalysisAgentKeys)[number], unknown>
+  >
+}
+
 type MemoryInput = Partial<
   Omit<
     Memory,
@@ -110,6 +126,7 @@ export type NovelProject = {
   sourceChapterCount?: number
   activeChapterId: string
   memory: Memory
+  chapterAnalysisCheckpoint?: ChapterAnalysisCheckpoint
   draft: Draft
 }
 
@@ -216,11 +233,32 @@ export function normalizeProject(project: NovelProjectInput): NovelProject {
     chapters,
     activeChapterId,
     memory: normalizeMemory(project.memory),
+    chapterAnalysisCheckpoint: normalizeChapterAnalysisCheckpoint(
+      project.chapterAnalysisCheckpoint
+    ),
     sourceChapterCount: Math.min(
       project.sourceChapterCount ?? chapters.length,
       chapters.length
     ),
   }
+}
+
+function normalizeChapterAnalysisCheckpoint(
+  checkpoint: ChapterAnalysisCheckpoint | undefined
+) {
+  if (!checkpoint?.sourceHash || !checkpoint.agentResults) {
+    return undefined
+  }
+
+  const agentResults = Object.fromEntries(
+    chapterAnalysisAgentKeys
+      .filter((agent) => checkpoint.agentResults[agent] !== undefined)
+      .map((agent) => [agent, checkpoint.agentResults[agent]])
+  ) as ChapterAnalysisCheckpoint["agentResults"]
+
+  return Object.keys(agentResults).length > 0
+    ? { sourceHash: checkpoint.sourceHash, agentResults }
+    : undefined
 }
 
 function normalizeChapters(chapters: Chapter[]) {

@@ -4,6 +4,7 @@ import { useCallback, type Dispatch, type SetStateAction } from "react"
 import { toast } from "sonner"
 
 import {
+  chapterAgentKeys,
   getAgentDetail,
   getAgentProviderId,
   getProviderText,
@@ -32,7 +33,7 @@ import {
 } from "@/components/novel-workbench/chapter-analysis-utils"
 import { collectMemoryHighlights } from "@/components/novel-workbench/memory-utils"
 import type { AppSettings } from "@/lib/app-settings"
-import { mergeMemory, type NovelProject } from "@/lib/novel"
+import { createEmptyMemory, mergeMemory, type NovelProject } from "@/lib/novel"
 import { readResponseError } from "@/lib/response-lines"
 
 type RecordModelStats = AnalysisStreamContext["recordModelStats"]
@@ -49,7 +50,8 @@ type ChapterAgentRetryOptions = {
   handleActiveAgentRetry: (agentId: string) => boolean
   saveProject: (
     project: NovelProject,
-    showToast?: boolean
+    showToast?: boolean,
+    throwOnError?: boolean
   ) => Promise<NovelProject>
   recordModelStats: RecordModelStats
   setAnalysisActivity: Dispatch<SetStateAction<AnalysisActivity>>
@@ -122,13 +124,15 @@ export function useChapterAgentRetry(options: ChapterAgentRetryOptions) {
         if (data.mode !== "chapterAnalyze" || !data.memory) {
           throw new Error("Agent 重试结果异常")
         }
-        const memory = mergeMemory(options.project.memory, {
-          ...data.memory,
-          analyzedChapterIds: [
-            ...(data.memory.analyzedChapterIds ?? []),
-            ...chapters.map((chapter) => chapter.id),
-          ],
-        })
+        const complete = chapterAgentKeys.every(
+          (key) => options.chapterAgentResultsRef.current[key]
+        )
+        const memory = complete
+          ? mergeMemory(createEmptyMemory(), {
+              ...data.memory,
+              analyzedChapterIds: chapters.map((chapter) => chapter.id),
+            })
+          : options.project.memory
         markRetryDone(
           options,
           agentId,
@@ -137,12 +141,31 @@ export function useChapterAgentRetry(options: ChapterAgentRetryOptions) {
           inputTokens,
           estimateTokens(data)
         )
-        await options.saveProject({ ...options.project, memory }, false)
+        const sourceHash = options.chapterFactRef.current?.sourceHash
+        await options.saveProject(
+          {
+            ...options.project,
+            memory,
+            chapterAnalysisCheckpoint:
+              !complete && sourceHash
+                ? {
+                    sourceHash,
+                    agentResults: options.chapterAgentResultsRef.current,
+                  }
+                : undefined,
+          },
+          false,
+          true
+        )
         const providerName = options.settings.providers.find(
           (provider) => provider.id === providerOverrideId
         )?.name
         toast.success(
-          providerName ? `已用${providerName}完成重试` : "Agent 重试完成"
+          complete
+            ? providerName
+              ? `已用${providerName}完成重试`
+              : "Agent 重试完成"
+            : "Agent 重试完成，其余未完成结果已保留"
         )
       } catch (error) {
         markRetryFailed(options, agentId, providerIds[0], startedAt, error)
@@ -190,7 +213,7 @@ function createRetryPayload(
     project: {
       id: options.project?.id,
       name: options.project?.name,
-      memory: options.project?.memory,
+      memory: createEmptyMemory(),
       chapters: getFactRequestChapters(chapters, savedFact),
     },
     chapterFact: savedFact,

@@ -37,6 +37,7 @@ import {
   getChapterBatchLogName,
   getFactForChapters,
   getFactRequestChapters,
+  type ChapterAgentResults,
   type SavedFactData,
 } from "@/components/novel-workbench/chapter-analysis-utils"
 import { useChapterAgentRetry } from "@/components/novel-workbench/use-chapter-agent-retry"
@@ -108,8 +109,16 @@ async function runFactsAnalysis(
     return
   }
 
-  startAnalysis(context, chapters, chapterFact)
-  const current = { ...project, memory: createEmptyMemory() }
+  const checkpoint =
+    project.chapterAnalysisCheckpoint?.sourceHash === chapterFact.sourceHash
+      ? project.chapterAnalysisCheckpoint
+      : undefined
+  startAnalysis(context, chapters, chapterFact, checkpoint?.agentResults ?? {})
+  const current = {
+    ...project,
+    memory: createEmptyMemory(),
+    chapterAnalysisCheckpoint: undefined,
+  }
   const retryDelayMs =
     Math.max(1, context.workspaceSettings.analyzeRetryDelaySeconds) * 1000
 
@@ -123,7 +132,11 @@ async function runFactsAnalysis(
       retryDelayMs
     )
     if (!saved) {
-      throw new Error("事实分析失败，旧记忆已保留")
+      throw new Error(
+        Object.keys(context.chapterAgentResultsRef.current).length > 0
+          ? "部分 Agent 可用模型均失败，成功结果已保存，下次将继续处理"
+          : "事实分析失败，旧记忆已保留"
+      )
     }
     context.setAnalysisProgress({
       done: chapters.length,
@@ -144,12 +157,14 @@ async function runFactsAnalysis(
 function startAnalysis(
   context: ChapterAnalysisContext,
   chapters: NovelProject["chapters"],
-  chapterFact: SavedFactData
+  chapterFact: SavedFactData,
+  agentResults: ChapterAgentResults
 ) {
   context.setIsAnalyzing(true)
   context.setAnalysisProgress({ done: 0, total: chapters.length })
   context.setAnalysisError(null)
   context.analysisAgentsRef.current = []
+  context.chapterAgentResultsRef.current = agentResults
   context.chapterFactRef.current = chapterFact
   context.countCharacterAppearancesRef.current = true
   context.agentRetryNowRef.current = {}
@@ -185,7 +200,6 @@ async function analyzeChapterBatchWithRetry(
   retryDelayMs: number
 ) {
   context.analysisAgentsRef.current = []
-  context.chapterAgentResultsRef.current = {}
   context.agentRetryNowRef.current = {}
   context.agentProviderAttemptsRef.current = {}
   context.setAnalysisError(null)
@@ -227,6 +241,7 @@ async function analyzeChapterBatchWithRetry(
       context,
       chapters.map((chapter) => chapter.id)
     )
+    await saveChapterAnalysisCheckpoint(context)
     if (total === 1) {
       throw new Error(`${chapterLabel} 可用模型均失败，本批次结果未保存`)
     }
@@ -242,10 +257,15 @@ async function analyzeChapterBatchAndSave(
 ) {
   const batchLabel = getChapterBatchLabel(chapters)
   const chapterIds = chapters.map((chapter) => chapter.id)
+  const agents = chapterAgentKeys.filter(
+    (agentId) => !context.chapterAgentResultsRef.current[agentId]
+  )
   const savedFact = getFactForChapters(context.chapterFactRef.current, chapters)
   const payload = {
     mode: "chapterAnalyze",
     stream: true,
+    agents,
+    agentResults: context.chapterAgentResultsRef.current,
     project: {
       id: current.id,
       name: current.name,
@@ -259,11 +279,11 @@ async function analyzeChapterBatchAndSave(
   const inputTokens = estimateTokens(payload)
   const providerIds = getAnalyzeAttemptProviderIds(
     undefined,
-    undefined,
+    agents,
     context.settings.sceneProviderIds,
     context.settings.providers
   )
-  rememberAgentProviderAttempts(context, chapterAgentKeys)
+  rememberAgentProviderAttempts(context, agents)
   const attemptId = startChapterBatchAttempt(
     context,
     chapters,
@@ -282,8 +302,6 @@ async function analyzeChapterBatchAndSave(
     agents: [],
     logName: getChapterBatchLogName(chapters),
   }))
-  context.chapterAgentResultsRef.current = {}
-
   try {
     const response = await fetch("/api/ai", {
       method: "POST",
@@ -312,7 +330,7 @@ async function analyzeChapterBatchAndSave(
       undefined,
       recordedStats,
       { current, retryDelayMs },
-      Math.ceil(inputTokens / chapterAgentKeys.length)
+      Math.ceil(inputTokens / Math.max(1, agents.length))
     )
     if (data.mode !== "chapterAnalyze" || !data.memory) {
       throw new Error(`${batchLabel} 分析结果异常，本批次结果未保存`)
@@ -365,4 +383,28 @@ async function analyzeChapterBatchAndSave(
     )
     throw error
   }
+}
+
+async function saveChapterAnalysisCheckpoint(context: ChapterAnalysisContext) {
+  const project = context.project
+  const sourceHash = context.chapterFactRef.current?.sourceHash
+  const agentResults = context.chapterAgentResultsRef.current
+  if (!project || !sourceHash) {
+    return
+  }
+  const hasResults = Object.keys(agentResults).length > 0
+  if (!hasResults && !project.chapterAnalysisCheckpoint) {
+    return
+  }
+
+  await context.saveProject(
+    {
+      ...project,
+      chapterAnalysisCheckpoint: hasResults
+        ? { sourceHash, agentResults }
+        : undefined,
+    },
+    false,
+    true
+  )
 }

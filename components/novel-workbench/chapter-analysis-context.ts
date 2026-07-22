@@ -40,7 +40,8 @@ export type ChapterAnalysisContext = {
   setAnalysisError: Dispatch<SetStateAction<AnalysisError | null>>
   saveProject: (
     project: NovelProject,
-    showToast?: boolean
+    showToast?: boolean,
+    throwOnError?: boolean
   ) => Promise<NovelProject>
   recordModelStats: RecordModelStats
   waitAgentRetry: (
