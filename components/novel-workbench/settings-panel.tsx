@@ -187,9 +187,6 @@ function ModelSettings({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="truncate text-sm font-medium">AI 模型</h3>
-            <p className="truncate text-xs text-muted-foreground">
-              兼容 OpenAI 协议，也支持本机 Ollama。
-            </p>
           </div>
           <div className="flex gap-2">
             <Button
