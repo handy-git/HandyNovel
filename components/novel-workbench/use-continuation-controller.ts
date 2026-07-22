@@ -24,6 +24,8 @@ import {
   estimateTokens,
   getProviderName,
 } from "@/components/novel-workbench/analysis-format"
+import type { ContinuationCandidate } from "@/components/novel-workbench/continuation-revision"
+import { useContinuationRevision } from "@/components/novel-workbench/use-continuation-revision"
 import type {
   AnalysisActivity,
   AnalysisAgentStatus,
@@ -51,7 +53,8 @@ type ContinuationOptions = {
   setProject: (project: NovelProject | null) => void
   saveProject: (
     project: NovelProject,
-    showToast?: boolean
+    showToast?: boolean,
+    throwOnError?: boolean
   ) => Promise<NovelProject>
   saveWorkspaceSettings: (
     settings?: WorkspaceSettings,
@@ -63,7 +66,16 @@ type ContinuationOptions = {
   ) => Promise<void>
   setAnalysisProgress: Dispatch<SetStateAction<{ done: number; total: number }>>
   setAnalysisActivity: Dispatch<SetStateAction<AnalysisActivity>>
+  recordModelStats: RecordModelStats
 }
+
+type RecordModelStats = (
+  providerIds: string[],
+  status: "done" | "error",
+  elapsedMs: number,
+  message: string,
+  tokens?: { inputTokens?: number; outputTokens?: number }
+) => void
 
 type ContinuationContext = Pick<
   ContinuationOptions,
@@ -121,7 +133,16 @@ const continuationAgentOrder: ContinuationAgentKey[] = [
 ]
 
 export function useContinuationController(options: ContinuationOptions) {
-  const [isWriting, setIsWriting] = useState(false)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const revision = useContinuationRevision({
+    project: options.project,
+    settings: options.settings,
+    workspaceSettings: options.workspaceSettings,
+    setProject: options.setProject,
+    saveProject: options.saveProject,
+    recordModelStats: options.recordModelStats,
+  })
+  const isWriting = isGenerating || Boolean(revision.revisionSession)
   const continueDraft = useCallback(async () => {
     if (
       !options.project ||
@@ -131,22 +152,30 @@ export function useContinuationController(options: ContinuationOptions) {
     ) {
       return
     }
-    await runContinuation(options, setIsWriting)
-  }, [isWriting, options])
+    const candidate = await runContinuation(options, setIsGenerating)
+    if (candidate) {
+      revision.startRevision(candidate)
+    }
+  }, [isWriting, options, revision])
 
-  return { isWriting, continueDraft }
+  return {
+    isWriting,
+    isGeneratingContinuation: isGenerating,
+    continueDraft,
+    ...revision,
+  }
 }
 
 async function runContinuation(
   options: ContinuationOptions,
-  setIsWriting: Dispatch<SetStateAction<boolean>>
-) {
+  setIsGenerating: Dispatch<SetStateAction<boolean>>
+): Promise<ContinuationCandidate | null> {
   const project = options.project
   if (!project) {
-    return
+    return null
   }
 
-  setIsWriting(true)
+  setIsGenerating(true)
   void options.saveWorkspaceSettings(
     {
       ...options.workspaceSettings,
@@ -158,31 +187,25 @@ async function runContinuation(
   options.analysisAgentsRef.current = []
   options.setAnalysisProgress({ done: 0, total })
   options.setAnalysisActivity(createContinuationActivity())
-  let current = project
-  const setPreview = useContinuationPreviewStore.getState().setPreview
-
   try {
-    for (let index = 0; index < total; index += 1) {
-      const written = await writeNextChapter(options, current, index + 1, total)
-      current = await options.saveProject(written, false)
-      options.setProject(current)
-      setPreview(null)
-      options.setAnalysisProgress({ done: index + 1, total })
-    }
+    const candidate = await writeNextChapter(options, project, 1, total)
+    options.setAnalysisProgress({ done: 1, total })
     options.setAnalysisActivity((activity) => ({
       ...activity,
       status: "done",
     }))
-    toast.success("已续写 1 章")
+    toast.success("候选稿已生成，请确认或继续修订")
+    return candidate
   } catch (error) {
     options.setAnalysisActivity((activity) => ({
       ...activity,
       status: "done",
     }))
     toast.error(error instanceof Error ? error.message : "AI 续写失败")
+    useContinuationPreviewStore.getState().setPreview(null)
+    return null
   } finally {
-    setPreview(null)
-    setIsWriting(false)
+    setIsGenerating(false)
   }
 }
 
@@ -259,7 +282,11 @@ async function writeNextChapter(
         inputTokens,
         startedAt
       )
-      return state.writingProject
+      return {
+        project: state.writingProject,
+        plan: state.existingPlan,
+        review: state.existingReview,
+      }
     } catch (error) {
       lastError = error
       restoreExistingDraft(state, writingChapter, syncWritingProject)
@@ -657,7 +684,10 @@ function createProjectSync(state: ContinuationWriteState): ProjectSync {
   }
 }
 
-function createWriteState(project: NovelProject, chapter: Chapter) {
+function createWriteState(
+  project: NovelProject,
+  chapter: Chapter
+): ContinuationWriteState {
   return {
     writingProject: project,
     title: chapter.title,
@@ -668,7 +698,7 @@ function createWriteState(project: NovelProject, chapter: Chapter) {
     runningAgentId: "continuePlan",
     failedAgentId: "continuePlan",
     outputTokens: 0,
-  } satisfies ContinuationWriteState
+  }
 }
 
 function resetFailedDraft(

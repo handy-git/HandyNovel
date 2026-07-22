@@ -11,6 +11,7 @@ import {
   callContinuation,
   streamContinuation,
 } from "@/lib/ai/agents/continuation"
+import { streamManualRevision } from "@/lib/ai/agents/continuation/manual-revision"
 import { streamFormatCleanup } from "@/lib/ai/agents/format-cleanup"
 import {
   mockContinue,
@@ -21,7 +22,13 @@ import {
 import { appendAnalyzeLog } from "@/lib/workspace"
 
 const requestSchema = z.object({
-  mode: z.enum(["factExtract", "chapterAnalyze", "continue", "formatCleanup"]),
+  mode: z.enum([
+    "factExtract",
+    "chapterAnalyze",
+    "continue",
+    "manualRevise",
+    "formatCleanup",
+  ]),
   project: projectPayloadSchema.optional(),
   stream: z.boolean().optional(),
   agents: z.array(z.enum(chapterAgentKeys)).optional(),
@@ -48,6 +55,15 @@ const requestSchema = z.object({
       review: z.unknown().optional(),
     })
     .optional(),
+  instruction: z.string().trim().min(1).max(4000).optional(),
+  draft: z
+    .object({
+      title: z.string(),
+      content: z.string(),
+    })
+    .optional(),
+  plan: z.unknown().optional(),
+  review: z.unknown().optional(),
 })
 
 export async function POST(request: Request) {
@@ -91,6 +107,28 @@ export async function POST(request: Request) {
           revisionAdvice: string
         }
       }
+    )
+  }
+
+  if (
+    mode === "manualRevise" &&
+    parsed.data.stream &&
+    parsed.data.draft &&
+    parsed.data.instruction
+  ) {
+    return streamManualRevision(
+      project,
+      parsed.data.draft,
+      parsed.data.instruction,
+      parsed.data.plan,
+      parsed.data.review,
+      parsed.data.providerOverrideId
+    )
+  }
+  if (mode === "manualRevise") {
+    return NextResponse.json(
+      { error: "Invalid manual revision payload" },
+      { status: 400 }
     )
   }
 

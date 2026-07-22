@@ -163,9 +163,14 @@ export function EditorPanel({
               </h2>
               {continuationPreview ? (
                 <Badge variant="secondary">
-                  {continuationPreview.phase === "revise"
-                    ? "修订预览"
-                    : "续写预览"}
+                  {
+                    {
+                      draft: "续写预览",
+                      revise: "自动修订预览",
+                      candidate: "候选稿",
+                      manual: "人工修订预览",
+                    }[continuationPreview.phase]
+                  }
                 </Badge>
               ) : null}
             </div>

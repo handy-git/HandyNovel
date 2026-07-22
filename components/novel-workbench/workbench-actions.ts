@@ -98,6 +98,10 @@ async function handleBack(options: WorkbenchActionOptions) {
     options.setMainTab("ai")
     return
   }
+  if (options.isWriting) {
+    toast("续写任务尚未完成，请先保存或放弃候选稿")
+    return
+  }
   if (!(await options.saveAllDrafts())) {
     return
   }
@@ -175,7 +179,7 @@ async function selectChapter(
   chapterId: string
 ) {
   if (options.isWriting) {
-    toast("AI 续写中，暂时不能切换章节")
+    toast("续写任务尚未完成，暂时不能切换章节")
     return
   }
   if (

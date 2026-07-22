@@ -11,11 +11,17 @@ export function DiffViewDialog({
   onClose,
   original,
   formatted,
+  title = "格式对比",
+  originalLabel = "原文",
+  formattedLabel = "整理后",
 }: {
   open: boolean
   onClose: () => void
   original: string
   formatted: string
+  title?: string
+  originalLabel?: string
+  formattedLabel?: string
 }) {
   if (!open) {
     return null
@@ -27,14 +33,18 @@ export function DiffViewDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
       <div className="flex h-[80vh] w-[90vw] max-w-6xl flex-col rounded-lg border bg-background shadow-lg">
         <div className="flex items-center justify-between border-b px-4 py-3">
-          <h2 className="text-lg font-medium">格式对比</h2>
+          <h2 className="text-lg font-medium">{title}</h2>
           <Button variant="ghost" size="icon" onClick={onClose}>
             <XIcon className="size-4" />
           </Button>
         </div>
         <div className="grid min-h-0 flex-1 grid-cols-2 divide-x overflow-hidden">
-          <DiffColumn title="原文" changes={changes} side="original" />
-          <DiffColumn title="整理后" changes={changes} side="formatted" />
+          <DiffColumn title={originalLabel} changes={changes} side="original" />
+          <DiffColumn
+            title={formattedLabel}
+            changes={changes}
+            side="formatted"
+          />
         </div>
       </div>
     </div>

@@ -17,7 +17,7 @@ type NovelState = {
 
 type ContinuationPreview = {
   chapter: NovelProject["chapters"][number]
-  phase: "draft" | "revise"
+  phase: "draft" | "revise" | "candidate" | "manual"
 }
 
 type ContinuationPreviewState = {

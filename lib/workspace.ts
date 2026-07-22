@@ -5,6 +5,10 @@ import fs from "fs-extra"
 import { createChapterFactHash, factExtractorVersion } from "@/lib/ai/fact-hash"
 import { getWorkspaceState } from "@/lib/desktop-settings"
 import {
+  storedContinuationSessionSchema,
+  type StoredContinuationSession,
+} from "@/lib/continuation-session"
+import {
   buildExportText,
   normalizeProject,
   type Memory,
@@ -24,6 +28,7 @@ export type ProjectSummary = {
 
 const appDirName = "HandyNovel"
 const projectFileName = "项目.json"
+const continuationSessionFileName = "续写任务.json"
 
 /**
  * 列出当前工作区的所有项目
@@ -110,6 +115,47 @@ export async function saveProject(
   )
 
   return savedProject
+}
+
+export async function readContinuationSession() {
+  const state = await getWorkspaceState()
+  if (state.source === "default") {
+    return null
+  }
+  const filePath = path.join(
+    state.workspacePath,
+    appDirName,
+    continuationSessionFileName
+  )
+  if (!(await fs.pathExists(filePath))) {
+    return null
+  }
+  return storedContinuationSessionSchema.parse(await fs.readJson(filePath))
+}
+
+export async function saveContinuationSession(
+  session: StoredContinuationSession
+) {
+  const root = await getWorkspaceRoot()
+  const saved = {
+    ...storedContinuationSessionSchema.parse(session),
+    updatedAt: new Date().toISOString(),
+  }
+  await fs.ensureDir(root)
+  await fs.writeJson(path.join(root, continuationSessionFileName), saved, {
+    spaces: 2,
+  })
+  return saved
+}
+
+export async function removeContinuationSession() {
+  const state = await getWorkspaceState()
+  if (state.source === "default") {
+    return
+  }
+  await fs.remove(
+    path.join(state.workspacePath, appDirName, continuationSessionFileName)
+  )
 }
 
 async function writeAnalysisState(projectDir: string, project: NovelProject) {

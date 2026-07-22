@@ -16,6 +16,8 @@ import {
   type QuickSettingsPanel,
 } from "@/components/novel-workbench/ai-quick-settings"
 import { AiRunPanel } from "@/components/novel-workbench/ai-run-panel"
+import { ContinuationRevisionPanel } from "@/components/novel-workbench/continuation-revision-panel"
+import type { ContinuationRevisionSession } from "@/components/novel-workbench/continuation-revision"
 import type {
   AnalysisActivity,
   AnalysisError,
@@ -39,6 +41,7 @@ type AiPanelProps = {
   isFactExtractionPauseRequested: boolean
   isFactExtractionPaused: boolean
   isWriting: boolean
+  isGeneratingContinuation: boolean
   isFormatting: boolean
   analysisProgress: { done: number; total: number }
   analysisActivity: AnalysisActivity
@@ -53,6 +56,14 @@ type AiPanelProps = {
   onContinueFactExtraction: () => void
   onAnalyzeFacts: () => void
   onContinue: () => void
+  revisionSession: ContinuationRevisionSession | null
+  onSubmitRevision: (instruction: string) => Promise<boolean>
+  onStopRevision: () => void
+  onPreviousRevision: () => void
+  onNextRevision: () => void
+  onShowRevisionDiff: () => void
+  onSaveRevision: () => void
+  onDiscardRevision: () => void
   providers: AiProvider[]
   sceneProviderIds: Record<SceneKey, string>
   onRetryAgent: (agentId: string, providerId?: string) => void
@@ -104,7 +115,8 @@ export function AiPanel(props: AiPanelProps) {
             />
             <AiRunPanel
               isAnalyzing={props.isAnalyzing}
-              isWriting={props.isWriting}
+              isGeneratingContinuation={props.isGeneratingContinuation}
+              revisionStatus={props.revisionSession?.status}
               isFormatting={props.isFormatting}
               progress={analysisProgress}
               activity={analysisActivity}
@@ -124,6 +136,18 @@ export function AiPanel(props: AiPanelProps) {
           </div>
         </ScrollArea>
       </div>
+      {props.revisionSession ? (
+        <ContinuationRevisionPanel
+          session={props.revisionSession}
+          onSubmit={props.onSubmitRevision}
+          onStop={props.onStopRevision}
+          onPrevious={props.onPreviousRevision}
+          onNext={props.onNextRevision}
+          onShowDiff={props.onShowRevisionDiff}
+          onSave={props.onSaveRevision}
+          onDiscard={props.onDiscardRevision}
+        />
+      ) : null}
     </aside>
   )
 }
@@ -134,6 +158,7 @@ function AiHeader({
   isFactExtractionPauseRequested,
   isFactExtractionPaused,
   isWriting,
+  isGeneratingContinuation,
   isFormatting,
   canContinue,
   isLoadingFactsAnalysis,
@@ -143,12 +168,18 @@ function AiHeader({
   onContinueFactExtraction,
   onAnalyzeFacts,
   onContinue,
+  revisionSession,
   settingsPanel,
   onSettingsPanelChange,
 }: AiPanelProps & {
   settingsPanel: QuickSettingsPanel
   onSettingsPanelChange: (panel: Exclude<QuickSettingsPanel, "">) => void
 }) {
+  const isContinuationRunning =
+    isGeneratingContinuation ||
+    revisionSession?.status === "revising" ||
+    revisionSession?.status === "saving"
+
   return (
     <div className="flex flex-col gap-3 border-b p-4">
       <div className="flex items-center justify-between gap-3">
@@ -213,8 +244,20 @@ function AiHeader({
             disabled={isAnalyzing || isWriting || !canContinue}
             onClick={onContinue}
           >
-            {isWriting ? <Loader2Icon /> : <SparklesIcon />}
-            续写 1 章
+            {isContinuationRunning ? (
+              <Loader2Icon className="motion-safe:animate-spin" />
+            ) : (
+              <SparklesIcon />
+            )}
+            {revisionSession
+              ? revisionSession.status === "ready"
+                ? "候选稿待确认"
+                : revisionSession.status === "saving"
+                  ? "保存中"
+                  : "人工修订中"
+              : isWriting
+                ? "续写中"
+                : "续写 1 章"}
           </Button>
         </div>
       </div>

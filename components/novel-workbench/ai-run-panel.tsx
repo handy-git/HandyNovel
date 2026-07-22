@@ -40,7 +40,8 @@ import { cn } from "@/lib/utils"
 
 type AiRunPanelProps = {
   isAnalyzing: boolean
-  isWriting: boolean
+  isGeneratingContinuation: boolean
+  revisionStatus?: "ready" | "revising" | "saving"
   isFormatting: boolean
   progress: { done: number; total: number }
   activity: AnalysisActivity
@@ -60,7 +61,8 @@ type AiRunPanelProps = {
 
 export function AiRunPanel({
   isAnalyzing,
-  isWriting,
+  isGeneratingContinuation,
+  revisionStatus,
   isFormatting,
   progress,
   activity,
@@ -79,21 +81,33 @@ export function AiRunPanel({
 }: AiRunPanelProps) {
   const [now, setNow] = useState(() => Date.now())
   const active =
-    isAnalyzing || isWriting || isFormatting || Boolean(error?.nextRetryAt)
+    isAnalyzing ||
+    isGeneratingContinuation ||
+    revisionStatus === "revising" ||
+    revisionStatus === "saving" ||
+    isFormatting ||
+    Boolean(error?.nextRetryAt)
   const percent = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0
-  const statusLabel = isFormatting
-    ? "整理中"
-    : isWriting
-      ? "续写中"
-      : isAnalyzing
-        ? "处理中"
-        : activity.status === "paused"
-          ? "已暂停"
-          : activity.status === "done"
-            ? "已完成"
-            : "待命"
+  const statusLabel =
+    revisionStatus === "ready"
+      ? "等待确认"
+      : revisionStatus === "revising"
+        ? "人工修订"
+        : revisionStatus === "saving"
+          ? "保存中"
+          : isFormatting
+            ? "整理中"
+            : isGeneratingContinuation
+              ? "续写中"
+              : isAnalyzing
+                ? "处理中"
+                : activity.status === "paused"
+                  ? "已暂停"
+                  : activity.status === "done"
+                    ? "已完成"
+                    : "待命"
   const currentChapterLabel = activity.currentChapterIndex
     ? `第 ${activity.currentChapterIndex} 章`
     : `已提取 ${processedCount} 章事实`

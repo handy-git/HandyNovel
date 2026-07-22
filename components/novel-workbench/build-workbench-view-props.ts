@@ -47,6 +47,7 @@ export function buildWorkbenchViewProps({
   modelStats,
 }: ViewContext): NovelWorkbenchViewProps {
   const { settings, workspaceSettings, saveWorkspaceSettings } = configuration
+  const revisionDiff = ai.revisionDiff
   return {
     header: {
       project,
@@ -157,6 +158,7 @@ export function buildWorkbenchViewProps({
             isFactExtractionPauseRequested: ai.isFactExtractionPauseRequested,
             isFactExtractionPaused: ai.isFactExtractionPaused,
             isWriting: ai.isWriting,
+            isGeneratingContinuation: ai.isGeneratingContinuation,
             isFormatting: ai.isFormatting,
             analysisProgress: ai.analysisProgress,
             analysisActivity: ai.analysisActivity,
@@ -171,6 +173,14 @@ export function buildWorkbenchViewProps({
             onContinueFactExtraction: () => void ai.continueFactExtraction(),
             onAnalyzeFacts: () => void ai.analyzeAllFacts(),
             onContinue: () => void ai.continueDraft(),
+            revisionSession: ai.revisionSession,
+            onSubmitRevision: ai.submitRevision,
+            onStopRevision: ai.stopRevision,
+            onPreviousRevision: ai.restorePreviousRevision,
+            onNextRevision: ai.restoreNextRevision,
+            onShowRevisionDiff: ai.openRevisionDiff,
+            onSaveRevision: () => void ai.saveRevision(),
+            onDiscardRevision: ai.discardRevision,
             providers: settings.providers,
             sceneProviderIds: settings.sceneProviderIds,
             onRetryAgent: (agentId, providerId) =>
@@ -192,17 +202,25 @@ export function buildWorkbenchViewProps({
         }
       : null,
     diff: {
-      open: ai.diffViewChapterId !== null,
-      onClose: () => ai.setDiffViewChapterId(null),
-      original: ai.diffViewChapterId
-        ? ai.formatOriginalContents[ai.diffViewChapterId] || ""
-        : "",
+      open: Boolean(revisionDiff) || ai.diffViewChapterId !== null,
+      onClose: revisionDiff
+        ? ai.closeRevisionDiff
+        : () => ai.setDiffViewChapterId(null),
+      original:
+        revisionDiff?.original ??
+        (ai.diffViewChapterId
+          ? ai.formatOriginalContents[ai.diffViewChapterId] || ""
+          : ""),
       formatted:
-        ai.diffViewChapterId && project
+        revisionDiff?.revised ??
+        (ai.diffViewChapterId && project
           ? project.chapters.find(
               (chapter) => chapter.id === ai.diffViewChapterId
             )?.content || ""
-          : "",
+          : ""),
+      title: revisionDiff ? "人工修订对比" : "格式对比",
+      originalLabel: revisionDiff ? "上一版" : "原文",
+      formattedLabel: revisionDiff ? "当前版" : "整理后",
     },
   }
 }

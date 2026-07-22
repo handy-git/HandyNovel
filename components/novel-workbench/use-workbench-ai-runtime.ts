@@ -32,7 +32,8 @@ type WorkbenchAiRuntimeOptions = {
   setProject: (project: NovelProject | null) => void
   saveProject: (
     project: NovelProject,
-    showToast?: boolean
+    showToast?: boolean,
+    throwOnError?: boolean
   ) => Promise<NovelProject>
   saveWorkspaceSettings: (
     settings?: WorkspaceSettings,
@@ -46,7 +47,7 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
   const hasAnalyzedChapters = Boolean(
     options.project?.memory.analyzedChapterIds.length
   )
-  const { isWriting, continueDraft } = useContinuationController({
+  const continuation = useContinuationController({
     project: options.project,
     settings: options.settings,
     workspaceSettings: options.workspaceSettings,
@@ -59,7 +60,9 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     waitAgentRetry: analysis.waitAgentRetry,
     setAnalysisProgress: analysis.setAnalysisProgress,
     setAnalysisActivity: analysis.setAnalysisActivity,
+    recordModelStats: options.recordModelStats,
   })
+  const { isWriting } = continuation
   const formatting = useFormattingController({
     project: options.project,
     providerId: options.settings.sceneProviderIds.formatCleanup,
@@ -125,9 +128,8 @@ export function useWorkbenchAiRuntime(options: WorkbenchAiRuntimeOptions) {
     ...analysis,
     ...chapterAnalysis,
     ...formatting,
+    ...continuation,
     hasAnalyzedChapters,
-    isWriting,
-    continueDraft,
     ...facts,
     ...factExtraction,
   }

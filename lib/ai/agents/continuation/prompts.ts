@@ -197,3 +197,33 @@ export function streamRevisePrompt(
     JSON.stringify(draft, null, 2).slice(0, 36000),
   ].join("\n")
 }
+
+export function streamManualRevisePrompt(
+  project: ProjectPayload | undefined,
+  prompts: ContinuationPrompts,
+  context: unknown,
+  draft: Draft,
+  instruction: string,
+  plan?: unknown,
+  review?: unknown
+) {
+  return [
+    prompts.continueRevise,
+    "任务：根据人工修订意见修改当前候选稿。",
+    "人工意见优先于原章节规划和自动审查意见，但仍须遵守已确认的角色状态、时间线、世界观和项目约束。",
+    "只修改人工意见涉及的内容，未涉及部分尽量保持不变，不要解释修订过程。",
+    ...webNovelFormatRules,
+    "输出格式：第一行章节标题，空一行后输出完整正文；正文段落之间继续用空行分隔。不要输出 JSON。",
+    `目标字数：${project?.targetWords ?? 3000}`,
+    "人工修订意见：",
+    instruction,
+    "原章节规划：",
+    JSON.stringify(plan ?? null, null, 2),
+    "自动审查意见：",
+    JSON.stringify(review ?? null, null, 2),
+    "续写上下文摘要：",
+    JSON.stringify(context, null, 2).slice(0, 18000),
+    "当前候选稿：",
+    JSON.stringify(draft, null, 2).slice(0, 36000),
+  ].join("\n")
+}
