@@ -1,0 +1,116 @@
+name: 发布桌面安装包
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release 标签（例如 v0.0.1）
+        required: true
+        type: string
+      draft:
+        description: 创建为草稿 Release
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 标记为预发布版本
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: 构建 macOS arm64
+    runs-on: macos-14
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建安装包
+        run: |
+          pnpm run desktop:prepare
+          node node_modules/electron/install.js
+          pnpm exec electron-builder --mac dmg zip --arm64 --publish never --config.electronDist=node_modules/electron/dist
+
+      - name: 保存 macOS 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: handy-novel-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+  windows:
+    name: 构建 Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建安装包
+        run: |
+          pnpm run desktop:prepare
+          node node_modules/electron/install.js
+          pnpm exec electron-builder --win nsis --x64 --publish never
+
+      - name: 保存 Windows 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: handy-novel-windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
+
+  release:
+    name: 发布 GitHub Release
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: 创建 Release 并上传安装包
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: HandyNovel ${{ inputs.tag }}
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            release-assets/**/*.dmg
+            release-assets/**/*.zip
+            release-assets/**/*.exe
