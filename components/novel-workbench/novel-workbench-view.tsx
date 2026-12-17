@@ -3,7 +3,7 @@
 import type { ComponentProps, RefObject } from "react"
 import {
   ArrowLeftIcon,
-  BotIcon,
+  ChartColumnIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DownloadIcon,
@@ -267,15 +267,15 @@ function WorkbenchActions({
       {detailView ? (
         <>
           <Button
-            variant={mainTab === "analysis" ? "secondary" : "outline"}
+            variant={mainTab === "analysis" ? "secondary" : "ghost"}
             disabled={mainTab === "analysis"}
             onClick={() => onTabChange("analysis")}
           >
-            <BotIcon data-icon="inline-start" />
+            <ChartColumnIcon data-icon="inline-start" />
             分析
           </Button>
           <Button
-            variant={mainTab === "settings" ? "secondary" : "outline"}
+            variant={mainTab === "settings" ? "secondary" : "ghost"}
             disabled={mainTab === "settings"}
             onClick={() => onTabChange("settings")}
           >
@@ -306,15 +306,15 @@ function WorkbenchActions({
           >
             {isMainNavExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
           </Button>
-          <Button variant="outline" onClick={onExport}>
+          <Button variant="ghost" onClick={onExport}>
             <DownloadIcon data-icon="inline-start" />
             导出
           </Button>
-          <Button variant="outline" onClick={() => onTabChange("analysis")}>
-            <BotIcon data-icon="inline-start" />
+          <Button variant="ghost" onClick={() => onTabChange("analysis")}>
+            <ChartColumnIcon data-icon="inline-start" />
             分析
           </Button>
-          <Button variant="outline" onClick={() => onTabChange("settings")}>
+          <Button variant="ghost" onClick={() => onTabChange("settings")}>
             <SettingsIcon data-icon="inline-start" />
             设置
           </Button>
@@ -332,11 +332,11 @@ function WorkbenchContent(props: NovelWorkbenchViewProps) {
   const { project, mainTab } = props.header
   if (!project && !props.workspaceReady) {
     return (
-      <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
+      <section className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-6">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium">工作区</h2>
           <p className="truncate text-xs text-muted-foreground">
-            选择一个工作目录，或新增一个工作区。
+            选择一个工作目录，或新增一个工作区
           </p>
         </div>
         <WorkspaceLibrary {...props.workspaceLibraryProps} />

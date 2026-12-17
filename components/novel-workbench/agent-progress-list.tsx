@@ -133,10 +133,10 @@ function AgentProgressItem({
       : sceneProviderText)
   const providerStatusText = providerText
     ? `${providerText} 模型${
-        running ? "工作中..." : agent.status === "error" ? "处理失败" : "已完成"
+        running ? "工作中" : agent.status === "error" ? "处理失败" : "已完成"
       }`
     : running
-      ? "AI 模型工作中..."
+      ? "AI 模型工作中"
       : ""
   const detailText =
     running || !providerStatusText
@@ -195,9 +195,7 @@ function AgentProgressItem({
               <Badge
                 variant={agent.status === "error" ? "destructive" : "secondary"}
                 className={
-                  agent.status === "done"
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                    : ""
+                  agent.status === "done" ? "text-muted-foreground" : ""
                 }
               >
                 {getAgentStatusLabel(agent.status)} · {elapsed}
@@ -237,7 +235,7 @@ function AgentProgressItem({
             agent.status === "error"
               ? "bg-destructive"
               : agent.status === "done"
-                ? "bg-emerald-500"
+                ? "bg-muted-foreground"
                 : "bg-primary"
           )}
           style={{ width: `${progressPercent}%` }}
@@ -387,7 +385,7 @@ function SyncProgressItem({
           <div className="truncate text-xs text-muted-foreground">
             {waiting
               ? "等待 Agent 任务完成后同步"
-              : state?.lastSyncMessage || "正在同步..."}
+              : state?.lastSyncMessage || "正在同步"}
           </div>
         </div>
         <Badge

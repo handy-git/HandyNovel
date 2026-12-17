@@ -2,11 +2,12 @@
 
 import { useState } from "react"
 import {
+  AlignLeftIcon,
+  CheckIcon,
   CopyIcon,
-  FileTextIcon,
   Loader2Icon,
+  PenLineIcon,
   RefreshCwIcon,
-  SparklesIcon,
   SquareSplitVerticalIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -86,11 +87,12 @@ export function EditorPanel({
             onClick={() => onFormat(displayedChapter.id)}
             disabled={isFormatting || Boolean(continuationPreview) || isEditing}
             title="整理格式"
+            aria-label="整理格式"
           >
             {isFormatting ? (
               <Loader2Icon className="size-4 animate-spin" />
             ) : (
-              <SparklesIcon className="size-4" />
+              <AlignLeftIcon className="size-4" />
             )}
           </Button>
           {hasOriginalContent && activeChapter ? (
@@ -102,6 +104,7 @@ export function EditorPanel({
                 onClick={() => onRestore?.(activeChapter.id)}
                 disabled={isEditing || isSaving}
                 title="还原格式"
+                aria-label="还原格式"
               >
                 <RefreshCwIcon className="size-4" />
               </Button>
@@ -111,6 +114,7 @@ export function EditorPanel({
                 className="size-8"
                 onClick={() => onShowDiff?.(activeChapter.id)}
                 title="对比差异"
+                aria-label="对比差异"
               >
                 <SquareSplitVerticalIcon className="size-4" />
               </Button>
@@ -124,28 +128,33 @@ export function EditorPanel({
             className="size-8"
             onClick={copyContent}
             title="复制内容"
+            aria-label="复制内容"
           >
             <CopyIcon className="size-4" />
           </Button>
           <Button
-            size="icon"
             variant={isEditing ? "secondary" : "ghost"}
-            className="size-8"
+            className="h-8"
             onClick={() => void toggleEditing()}
             disabled={Boolean(continuationPreview) || isSaving}
-            title={isSaving ? "正在保存" : isEditing ? "保存并预览" : "编辑"}
+            title={
+              isSaving ? "正在保存" : isEditing ? "保存并预览" : "编辑正文"
+            }
           >
             {isSaving ? (
               <Loader2Icon className="size-4 animate-spin" />
+            ) : isEditing ? (
+              <CheckIcon className="size-4" />
             ) : (
-              <FileTextIcon className="size-4" />
+              <PenLineIcon className="size-4" />
             )}
+            {isSaving ? "正在保存" : isEditing ? "保存" : "编辑"}
           </Button>
         </div>
       </div>
       {isEditing ? (
         <Textarea
-          className="flex-1 resize-none rounded-none border-0 p-6 focus-visible:ring-0"
+          className="flex-1 resize-none rounded-none border-0 p-8 font-reading text-base leading-8 focus-visible:ring-0"
           value={draftContent ?? activeChapter?.content ?? ""}
           disabled={isSaving}
           onChange={(event) => {
@@ -156,9 +165,9 @@ export function EditorPanel({
         />
       ) : (
         <ScrollArea className="flex-1">
-          <article className="mx-auto flex max-w-3xl flex-col gap-5 p-6">
+          <article className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-8 py-8">
             <div className="flex items-center gap-2">
-              <h2 className="min-w-0 flex-1 truncate text-base font-medium">
+              <h2 className="min-w-0 flex-1 truncate font-reading text-xl leading-snug font-medium">
                 {displayedChapter.title}
               </h2>
               {continuationPreview ? (
@@ -174,7 +183,7 @@ export function EditorPanel({
                 </Badge>
               ) : null}
             </div>
-            <p className="text-sm leading-7 whitespace-pre-wrap">
+            <p className="font-reading text-base leading-8 whitespace-pre-wrap">
               {displayedChapter.content}
             </p>
           </article>

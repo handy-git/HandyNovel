@@ -62,19 +62,50 @@ export function AnalysisOverviewPanel({
     [modelStats, providers]
   )
   const failureStats = useMemo(() => getFailureStats(stats), [stats])
+  const hasAttempts = activity.chapters.some(
+    (chapter) => chapter.attempts.length > 0
+  )
 
-  return (
-    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+  if (stats.length === 0 && !hasAttempts) {
+    return (
+      <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
         <div className="min-w-0">
-          <h2 className="truncate text-sm font-medium">模型分析</h2>
+          <h2 className="truncate font-reading text-xl leading-snug font-medium">
+            模型分析
+          </h2>
           <p className="truncate text-xs text-muted-foreground">
-            全局累计的模型成功率、耗时和失败原因。
+            全局累计的模型成功率、耗时和失败原因
           </p>
         </div>
-        <Badge variant={stats[0] ? "default" : "secondary"}>
-          {stats[0] ? `最佳：${stats[0].name}` : "暂无数据"}
-        </Badge>
+        <Empty className="flex-1">
+          <EmptyHeader>
+            <EmptyTitle>还没有模型调用记录</EmptyTitle>
+            <EmptyDescription>
+              运行事实提取、记忆生成或续写后，这里会显示成功率、耗时和 token
+              消耗
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </section>
+    )
+  }
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="truncate font-reading text-xl leading-snug font-medium">
+            模型分析
+          </h2>
+          <p className="truncate text-xs text-muted-foreground">
+            全局累计的模型成功率、耗时和失败原因
+          </p>
+        </div>
+        {stats[0] ? (
+          <p className="text-xs text-muted-foreground">
+            成功率最高：{stats[0].name}
+          </p>
+        ) : null}
       </div>
       <SummaryMetrics stats={stats} />
       <Tabs value={tab} onValueChange={setTab} className="min-h-0">
@@ -119,7 +150,7 @@ function SummaryMetrics({ stats }: { stats: ModelStat[] }) {
   const averageMs = totals.total ? Math.round(totals.totalMs / totals.total) : 0
 
   return (
-    <div className="grid gap-2 md:grid-cols-6">
+    <div className="grid gap-x-6 gap-y-4 border-y py-4 md:grid-cols-6">
       <MetricItem label="总调用" value={String(totals.total)} />
       <MetricItem label="成功" value={String(totals.success)} />
       <MetricItem label="失败" value={String(totals.failed)} />
@@ -150,9 +181,9 @@ function ModelsTab({
     return (
       <Empty>
         <EmptyHeader>
-          <EmptyTitle>暂无模型数据</EmptyTitle>
+          <EmptyTitle>还没有模型调用记录</EmptyTitle>
           <EmptyDescription>
-            运行事实提取、记忆生成或续写后，这里会显示长期模型表现。
+            运行事实提取、记忆生成或续写后，这里会显示长期模型表现
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -165,7 +196,7 @@ function ModelsTab({
         <CardHeader>
           <CardTitle className="text-sm">成功率排行</CardTitle>
           <CardDescription>
-            优先看成功率，其次看调用次数和平均耗时。
+            优先看成功率，其次看调用次数和平均耗时
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -230,9 +261,7 @@ function FailuresTab({
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">失败原因</CardTitle>
-        <CardDescription>
-          按错误信息聚合，方便判断模型是否稳定。
-        </CardDescription>
+        <CardDescription>按错误信息聚合，方便判断模型是否稳定</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
         {failures.length === 0 ? (
@@ -272,7 +301,7 @@ function AttemptsTab({ activity }: { activity: AnalysisActivity }) {
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">调用明细</CardTitle>
-        <CardDescription>按章节尝试记录展示。</CardDescription>
+        <CardDescription>按章节尝试记录展示</CardDescription>
       </CardHeader>
       <CardContent>
         <ScrollArea className="max-h-[58vh]">

@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react"
 import {
-  BotIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   Loader2Icon,
+  PenLineIcon,
 } from "lucide-react"
 
 import { AgentProgressList } from "@/components/novel-workbench/agent-progress-list"
@@ -90,6 +90,10 @@ export function AiRunPanel({
   const percent = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0
+  const hasRun =
+    activity.status !== "idle" ||
+    activity.chapters.length > 0 ||
+    activity.agents.length > 0
   const statusLabel =
     revisionStatus === "ready"
       ? "等待确认"
@@ -138,7 +142,7 @@ export function AiRunPanel({
   }, [active])
 
   return (
-    <Card className="min-h-72 overflow-visible">
+    <Card className="overflow-visible">
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -149,7 +153,7 @@ export function AiRunPanel({
                   data-icon="inline-start"
                 />
               ) : (
-                <BotIcon data-icon="inline-start" />
+                <PenLineIcon data-icon="inline-start" />
               )}
               AI 运行面板
             </CardTitle>
@@ -170,37 +174,53 @@ export function AiRunPanel({
       </CardHeader>
       <CardContent>
         <div className="flex flex-col gap-4">
-          <RunProgress
-            progress={progress}
-            processedCount={processedCount}
-            pendingCount={pendingCount}
-            percent={percent}
-          />
-          <RunMetrics activity={activity} now={now} />
-          <AgentProgressList
-            key={agentActivityKey}
-            agents={activity.agents}
-            modelStats={modelStats}
-            now={now}
-            providers={providers}
-            sceneProviderIds={sceneProviderIds}
-            onRetryAgent={onRetryAgent}
-            syncEnabled={webDAVEnabled}
-            syncWaiting={
-              webDAVEnabled &&
-              isAnalyzing &&
-              activity.status !== "done" &&
-              syncState?.lastSyncStatus !== "syncing"
-            }
-            syncState={webDAVEnabled ? syncState : undefined}
-            formatOriginalContents={formatOriginalContents}
-            onRestoreFormat={onRestoreFormat}
-            onShowDiff={onShowDiff}
-          />
-          <AnalysisErrorPanel error={error} />
+          {hasRun ? (
+            <>
+              <RunProgress
+                progress={progress}
+                processedCount={processedCount}
+                pendingCount={pendingCount}
+                percent={percent}
+              />
+              <RunMetrics activity={activity} now={now} />
+              <AgentProgressList
+                key={agentActivityKey}
+                agents={activity.agents}
+                modelStats={modelStats}
+                now={now}
+                providers={providers}
+                sceneProviderIds={sceneProviderIds}
+                onRetryAgent={onRetryAgent}
+                syncEnabled={webDAVEnabled}
+                syncWaiting={
+                  webDAVEnabled &&
+                  isAnalyzing &&
+                  activity.status !== "done" &&
+                  syncState?.lastSyncStatus !== "syncing"
+                }
+                syncState={webDAVEnabled ? syncState : undefined}
+                formatOriginalContents={formatOriginalContents}
+                onRestoreFormat={onRestoreFormat}
+                onShowDiff={onShowDiff}
+              />
+              <AnalysisErrorPanel error={error} />
+            </>
+          ) : (
+            <IdleHint pendingCount={pendingCount} />
+          )}
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+function IdleHint({ pendingCount }: { pendingCount: number }) {
+  return (
+    <p className="text-sm leading-6 text-muted-foreground">
+      {pendingCount > 0
+        ? `还有 ${pendingCount} 章未提取事实。运行后这里会显示进度、耗时和 token 消耗`
+        : "事实已全部提取。续写或重新分析时，这里会显示进度、耗时和 token 消耗"}
+    </p>
   )
 }
 
@@ -265,7 +285,7 @@ function RunMetrics({
   ]
 
   return (
-    <div className="grid grid-cols-4 gap-1.5">
+    <div className="grid grid-cols-4 gap-x-4 gap-y-3 border-t pt-4">
       {metrics.map(([label, value]) => (
         <MetricItem key={label} label={label} value={value} />
       ))}
@@ -544,7 +564,7 @@ function RunFilterButton({
       )}
       onClick={onClick}
     >
-      <span className="block truncate text-[11px] text-muted-foreground">
+      <span className="block truncate text-xs text-muted-foreground">
         {label}
       </span>
       <span className="mt-1 block truncate text-xs font-medium">{value}</span>

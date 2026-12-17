@@ -2,12 +2,12 @@
 
 import { useState } from "react"
 import {
-  BotIcon,
+  BookMarkedIcon,
   FileTextIcon,
   Loader2Icon,
   PauseIcon,
+  PenLineIcon,
   PlayIcon,
-  SparklesIcon,
 } from "lucide-react"
 
 import {
@@ -237,7 +237,7 @@ function AiHeader({
             onClick={onAnalyzeFacts}
             title="根据全部有效事实重新生成长期记忆"
           >
-            {isLoadingFactsAnalysis ? <Loader2Icon /> : <BotIcon />}
+            {isLoadingFactsAnalysis ? <Loader2Icon /> : <BookMarkedIcon />}
             生成记忆
           </Button>
           <Button
@@ -247,7 +247,7 @@ function AiHeader({
             {isContinuationRunning ? (
               <Loader2Icon className="motion-safe:animate-spin" />
             ) : (
-              <SparklesIcon />
+              <PenLineIcon />
             )}
             {revisionSession
               ? revisionSession.status === "ready"

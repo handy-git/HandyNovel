@@ -135,7 +135,7 @@ export function WorkspaceDetailPanel({
           ) : null}
         </div>
       </aside>
-      <section className="min-w-0 flex-1 p-5">
+      <section className="min-w-0 flex-1 p-6">
         <Empty className="border">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -145,9 +145,7 @@ export function WorkspaceDetailPanel({
               {hasProject ? "正在打开已绑定 TXT" : "还没有 TXT 项目"}
             </EmptyTitle>
             {hasProject ? (
-              <EmptyDescription>
-                稍等一下，会直接进入章节列表。
-              </EmptyDescription>
+              <EmptyDescription>稍等一下，会直接进入章节列表</EmptyDescription>
             ) : null}
           </EmptyHeader>
           {!hasProject ? (

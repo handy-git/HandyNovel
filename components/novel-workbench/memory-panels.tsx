@@ -89,42 +89,41 @@ export function MemorySectionPanel({
 
   return (
     <aside className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
-      <div className="flex items-center justify-between border-b p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium">{title}</h2>
           <p className="truncate text-xs text-muted-foreground">
             {description}
           </p>
         </div>
-        <div className="flex shrink-0 gap-1">
-          <Badge
-            variant={statusFilter === "all" ? "default" : "outline"}
-            className="cursor-pointer"
-            onClick={() => setStatusFilter("all")}
-          >
-            全部 {statusCounts.all}
-          </Badge>
-          <Badge
-            variant={statusFilter === "进行中" ? "default" : "outline"}
-            className="cursor-pointer"
-            onClick={() => setStatusFilter("进行中")}
-          >
-            进行中 {statusCounts["进行中"]}
-          </Badge>
-          <Badge
-            variant={statusFilter === "已解决" ? "default" : "outline"}
-            className="cursor-pointer"
-            onClick={() => setStatusFilter("已解决")}
-          >
-            已解决 {statusCounts["已解决"]}
-          </Badge>
-          <Badge
-            variant={statusFilter === "已废弃" ? "default" : "outline"}
-            className="cursor-pointer"
-            onClick={() => setStatusFilter("已废弃")}
-          >
-            已废弃 {statusCounts["已废弃"]}
-          </Badge>
+        <div className="flex shrink-0 items-center gap-1">
+          {(
+            [
+              ["all", "全部", statusCounts.all],
+              ["进行中", "进行中", statusCounts["进行中"]],
+              ["已解决", "已解决", statusCounts["已解决"]],
+              ["已废弃", "已废弃", statusCounts["已废弃"]],
+            ] as const
+          ).map(([value, label, count]) => {
+            const active = statusFilter === value
+            return (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setStatusFilter(value)}
+                className={cn(
+                  "rounded-md px-2 py-1 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                  active
+                    ? "bg-secondary font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+              >
+                {label}
+                <span className="ml-1 tabular-nums opacity-70">{count}</span>
+              </button>
+            )
+          })}
         </div>
       </div>
       <div className="min-h-0 p-4">
@@ -161,7 +160,7 @@ function MemoryList({
             <FileTextIcon />
           </EmptyMedia>
           <EmptyTitle>暂无内容</EmptyTitle>
-          <EmptyDescription>生成记忆后会自动沉淀到这里。</EmptyDescription>
+          <EmptyDescription>生成记忆后会自动沉淀到这里</EmptyDescription>
         </EmptyHeader>
       </Empty>
     )
@@ -181,10 +180,10 @@ function MemoryList({
               )}
               onClick={() => setSelectedIndex(index)}
             >
-              <span className="line-clamp-2 text-xs leading-5">
+              <span className="line-clamp-2 text-[13px] leading-5">
                 {item.text}
               </span>
-              <span className="mt-1 flex items-center gap-2 text-[0.68rem] text-muted-foreground">
+              <span className="mt-1 flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
                 <span>{getMemoryStatusLabel(item.status)}</span>
                 <span>重要度 {item.importance ?? 3}</span>
               </span>
@@ -319,7 +318,7 @@ export function CharacterPanel({
               <UserIcon />
             </EmptyMedia>
             <EmptyTitle>暂无角色</EmptyTitle>
-            <EmptyDescription>生成记忆后会创建角色卡片。</EmptyDescription>
+            <EmptyDescription>生成记忆后会创建角色卡片</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
@@ -342,7 +341,7 @@ export function CharacterPanel({
                     }
                   >
                     <CardHeader className="flex-row items-center gap-3">
-                      <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-medium text-primary-foreground">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-secondary font-reading text-base text-secondary-foreground">
                         {character.name.slice(0, 1) || "人"}
                       </div>
                       <div className="min-w-0 flex-1">
@@ -399,7 +398,7 @@ function CharacterDetail({
         <Card>
           <CardHeader>
             <div className="flex items-start gap-3">
-              <div className="flex size-12 items-center justify-center rounded-full bg-primary text-base font-medium text-primary-foreground">
+              <div className="flex size-12 items-center justify-center rounded-lg bg-secondary font-reading text-xl text-secondary-foreground">
                 {character.name.slice(0, 1) || "人"}
               </div>
               <div className="min-w-0">

@@ -4,14 +4,13 @@ import { useEffect, useState, type MouseEvent } from "react"
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  BookOpenIcon,
   CheckCircle2Icon,
   EyeIcon,
   EyeOffIcon,
   FolderOpenIcon,
   Loader2Icon,
+  PenLineIcon,
   SettingsIcon,
-  SparklesIcon,
   Trash2Icon,
   UploadIcon,
 } from "lucide-react"
@@ -20,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { NovelProject } from "@/lib/novel"
+import { cn } from "@/lib/utils"
 
 type ProjectPanelProps = {
   project: NovelProject
@@ -222,13 +222,18 @@ function ProjectHeader({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="truncate text-sm font-medium">{project.name}</h2>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground tabular-nums">
             {project.chapters.length} 章 / {wordCount.toLocaleString()} 字
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={onOpenWorkspace}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="shrink-0 text-muted-foreground"
+          onClick={onOpenWorkspace}
+        >
           <FolderOpenIcon data-icon="inline-start" />
-          本地
+          工作区
         </Button>
       </div>
     </div>
@@ -253,7 +258,7 @@ function ChapterToolbar({
   return (
     <div className="flex items-center gap-1 border-b p-2">
       <Input
-        placeholder="搜索章节..."
+        placeholder="搜索章节"
         value={search}
         onChange={(event) => onSearchChange(event.target.value)}
         className="h-8 flex-1"
@@ -320,20 +325,30 @@ function ChapterList({
             : chapter.title.match(
                 /^(第[零〇一二两三四五六七八九十百千万\d]+[章节回卷集部篇])/
               )?.[1] || chapter.title
+          const isActive = chapter.id === activeChapterId
+          const isSelected = selectedIds.has(chapter.id)
 
           return (
             <Button
               key={chapter.id}
-              variant={
-                selectedIds.has(chapter.id) || chapter.id === activeChapterId
-                  ? "secondary"
-                  : "ghost"
-              }
-              className="justify-start"
+              variant="ghost"
+              className={cn(
+                "relative h-9 justify-start rounded-md px-2.5",
+                isActive && "bg-secondary",
+                isSelected &&
+                  !isActive &&
+                  "bg-muted ring-1 ring-border ring-inset"
+              )}
               disabled={disabled}
               onClick={(event) => onSelect(chapter.id, event)}
               onContextMenu={(event) => onOpenMenu(chapter.id, event)}
             >
+              {isActive ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-primary"
+                />
+              ) : null}
               <span
                 className="min-w-0 flex-1 truncate text-left"
                 title={chapter.title}
@@ -342,22 +357,20 @@ function ChapterList({
               </span>
               <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
                 {analyzedIds.has(chapter.id) ? (
-                  <BookOpenIcon
+                  <span
+                    role="img"
                     aria-label="已分析"
-                    className="size-3.5 text-blue-500"
-                  />
+                    title="已分析"
+                    className="flex size-4 shrink-0 items-center justify-center rounded-[3px] border border-primary/60 font-reading text-[11px] leading-none text-primary"
+                  >
+                    析
+                  </span>
                 ) : null}
                 {chapter.index > sourceChapterCount ? (
-                  <SparklesIcon
-                    aria-label="续写章节"
-                    className="size-3.5 text-primary"
-                  />
+                  <PenLineIcon aria-label="续写章节" className="size-3.5" />
                 ) : null}
                 {chapter.uploadedAt ? (
-                  <CheckCircle2Icon
-                    aria-label="已上传"
-                    className="size-3.5 text-emerald-600"
-                  />
+                  <CheckCircle2Icon aria-label="已上传" className="size-3.5" />
                 ) : null}
               </span>
             </Button>

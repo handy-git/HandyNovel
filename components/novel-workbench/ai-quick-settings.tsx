@@ -44,10 +44,24 @@ export function QuickSettingsNav({
   ] as const
 
   return (
-    <div className="flex gap-2">
+    <div className="-ml-2 flex flex-wrap items-center gap-1">
       {items.map(([value, label]) => (
-        <Button key={value} variant="outline" onClick={() => onChange(value)}>
-          {active === value ? <ChevronDownIcon /> : <ChevronRightIcon />}
+        <Button
+          key={value}
+          variant="ghost"
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-xs text-muted-foreground",
+            active === value && "bg-secondary text-foreground"
+          )}
+          aria-expanded={active === value}
+          onClick={() => onChange(value)}
+        >
+          {active === value ? (
+            <ChevronDownIcon className="size-3.5" />
+          ) : (
+            <ChevronRightIcon className="size-3.5" />
+          )}
           {label}
         </Button>
       ))}

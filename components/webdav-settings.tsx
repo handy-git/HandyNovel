@@ -59,7 +59,7 @@ export function WebDAVSettings({
         <CardHeader>
           <CardTitle className="text-sm">WebDAV 同步</CardTitle>
           <CardDescription>
-            配置 WebDAV 服务，点击立即同步手动同步工作目录到云端。
+            配置 WebDAV 服务，点击立即同步手动同步工作目录到云端
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -180,13 +180,13 @@ function SyncSection({
         disabled={actions.isSyncing || !hasWebDAVConfig(webdav)}
       >
         {actions.isSyncing ? <Loader2Icon /> : <RefreshCwIcon />}
-        {actions.isSyncing ? "正在同步..." : "立即同步"}
+        {actions.isSyncing ? "正在同步" : "立即同步"}
       </Button>
       {actions.isSyncing && actions.syncProgress ? (
         <div className="mt-2 rounded-md border bg-muted/50 p-3 text-sm">
           <div className="flex items-center gap-2">
             <Loader2Icon className="size-4 animate-spin" />
-            <span>正在同步... ({actions.syncProgress.fileCount} 文件)</span>
+            <span>正在同步 ({actions.syncProgress.fileCount} 文件)</span>
           </div>
           <div className="mt-1 truncate text-xs text-muted-foreground">
             当前：{actions.syncProgress.fileName}
@@ -322,10 +322,10 @@ function TestStatusIcon({
     return <Loader2Icon className="size-4 animate-spin" />
   }
   if (result === true) {
-    return <CheckCircle2Icon className="size-4 text-green-500" />
+    return <CheckCircle2Icon className="size-4 text-muted-foreground" />
   }
   if (result === false) {
-    return <XCircleIcon className="size-4 text-red-500" />
+    return <XCircleIcon className="size-4 text-destructive" />
   }
   return null
 }
@@ -335,10 +335,10 @@ function StatusIcon({ status }: { status: WebDAVSyncState["lastSyncStatus"] }) {
     return <Loader2Icon className="size-4 animate-spin" />
   }
   if (status === "success") {
-    return <CheckCircle2Icon className="size-4 text-green-500" />
+    return <CheckCircle2Icon className="size-4 text-muted-foreground" />
   }
   if (status === "error") {
-    return <XCircleIcon className="size-4 text-red-500" />
+    return <XCircleIcon className="size-4 text-destructive" />
   }
   return null
 }

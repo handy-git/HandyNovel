@@ -2,8 +2,9 @@
 
 import { useState, type ReactNode } from "react"
 import {
-  BotIcon,
+  BookMarkedIcon,
   CheckCircle2Icon,
+  CpuIcon,
   CopyIcon,
   EyeIcon,
   EyeOffIcon,
@@ -13,7 +14,7 @@ import {
   Loader2Icon,
   PlusIcon,
   RefreshCwIcon,
-  SparklesIcon,
+  SquarePenIcon,
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -139,18 +140,18 @@ function SettingsNav() {
   const items: Array<{
     value: SettingsTab
     label: string
-    icon: typeof BotIcon
+    icon: typeof CpuIcon
   }> = [
-    { value: "models", label: "模型", icon: BotIcon },
+    { value: "models", label: "模型", icon: CpuIcon },
     { value: "scenes", label: "场景", icon: KeyRoundIcon },
     { value: "prompts", label: "提示词", icon: FileTextIcon },
-    { value: "analyze", label: "事实处理", icon: BotIcon },
-    { value: "writing", label: "续写", icon: SparklesIcon },
+    { value: "analyze", label: "事实处理", icon: BookMarkedIcon },
+    { value: "writing", label: "续写", icon: SquarePenIcon },
     { value: "webdav", label: "WebDAV", icon: RefreshCwIcon },
   ]
 
   return (
-    <div className="flex w-56 shrink-0 flex-col border-r">
+    <div className="flex w-60 shrink-0 flex-col border-r">
       <div className="flex flex-col gap-1 border-b p-4">
         <h2 className="truncate text-sm font-medium">设置</h2>
         <p className="truncate text-xs text-muted-foreground">全局设置</p>
@@ -160,7 +161,11 @@ function SettingsNav() {
         className="w-full items-stretch justify-start p-2"
       >
         {items.map(({ value, label, icon: Icon }) => (
-          <TabsTrigger key={value} value={value} className="h-10 justify-start">
+          <TabsTrigger
+            key={value}
+            value={value}
+            className="h-9 justify-start rounded-md px-2 text-[13px]"
+          >
             <Icon data-icon="inline-start" />
             {label}
           </TabsTrigger>
@@ -183,7 +188,7 @@ function ModelSettings({
 
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col gap-4 p-5">
+      <div className="flex flex-col gap-4 p-6">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="truncate text-sm font-medium">AI 模型</h3>
@@ -884,7 +889,7 @@ function SettingsCard({
 }) {
   return (
     <ScrollArea className="h-full">
-      <div className={cn(maxWidth, "p-5")}>
+      <div className={cn(maxWidth, "p-6")}>
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">{title}</CardTitle>
