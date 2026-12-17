@@ -2,26 +2,26 @@ name: 发布桌面安装包
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release 标签（例如 v0.0.1）
-        required: true
-        type: string
-      draft:
-        description: 创建为草稿 Release
-        required: false
-        default: false
-        type: boolean
-      prerelease:
-        description: 标记为预发布版本
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    name: 读取版本号
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 从 package.json 读取版本号
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
   macos:
     name: 构建 macOS arm64
     runs-on: macos-14
@@ -94,7 +94,7 @@ jobs:
 
   release:
     name: 发布 GitHub Release
-    needs: [macos, windows]
+    needs: [version, macos, windows]
     runs-on: ubuntu-latest
     steps:
       - name: 下载构建产物
@@ -105,10 +105,10 @@ jobs:
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag }}
-          name: HandyNovel ${{ inputs.tag }}
-          draft: ${{ inputs.draft }}
-          prerelease: ${{ inputs.prerelease }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: HandyNovel ${{ needs.version.outputs.tag }}
+          draft: false
+          prerelease: false
           generate_release_notes: true
           files: |
             release-assets/**/*.dmg
